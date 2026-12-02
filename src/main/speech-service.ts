@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { resolveSpeechLanguage } from './speech-language'
 import { speechTuning } from './phase5/speech'
+import { effectiveSpeechTuning } from './speech-runtime-config'
 import { app, ipcMain } from 'electron'
 import type { BrowserWindow } from 'electron'
 import { ipcChannels } from '../shared/ipc-channels'
@@ -21,6 +22,7 @@ export class SpeechService {
   private bridge?: RecordingSpeechBridge
   private target: SpeechWindow
   private initialization?: Promise<void>
+  private initializationFailed = false
   private shuttingDown = false
   private listeners = new Set<(event: SpeechServiceEvent) => void>()
   private latestStatus?: SidecarStatus
@@ -31,19 +33,14 @@ export class SpeechService {
     private readonly model = 'base.en', private readonly language: string | null = 'en', private readonly twoStage = false) {
     this.target = window
     const environment = { ...process.env, ...runtime.env }
-    this.startupTuning = {
-      hotwords: (environment.VINXA_SPEECH_HOTWORDS ?? '').replace(/\s+/g, ' ').trim(),
-      cpuThreads: environment.VINXA_CPU_THREADS ?? '4', beamSize: twoStage ? '1' : environment.VINXA_BEAM_SIZE ?? '1',
-      intervalSeconds: environment.VINXA_STREAM_INTERVAL_SECONDS ?? '1',
-      windowSeconds: environment.VINXA_STREAM_WINDOW_SECONDS ?? '6',
-      encoderContextSeconds: environment.VINXA_ENCODER_CONTEXT_SECONDS ?? '6',
-      vadThreshold: environment.VINXA_VAD_THRESHOLD ?? '0.5', vadRelease: environment.VINXA_VAD_RELEASE ?? '0.35'
-    }
+    this.startupTuning = effectiveSpeechTuning(environment, twoStage)
     const send = (channel: string, payload: unknown): void => {
       if (!this.target.isDestroyed()) this.target.webContents.send(channel, payload)
     }
     const speechRuntime: SidecarRuntime = { ...runtime, env: { ...runtime.env,
       VINXA_POST_RECORDING_REFINEMENT: twoStage ? '1' : '0',
+      // One canonical live policy for UI and environment-selected language.
+      VINXA_LIVE_TEXT_ONLY: twoStage ? '1' : '0',
       VINXA_SPEECH_HOTWORDS: this.startupTuning.hotwords,
       VINXA_CPU_THREADS: this.startupTuning.cpuThreads, VINXA_BEAM_SIZE: this.startupTuning.beamSize,
       VINXA_STREAM_INTERVAL_SECONDS: this.startupTuning.intervalSeconds,
@@ -53,6 +50,7 @@ export class SpeechService {
     } }
     // Keep the displayed configuration and restarted child processes aligned.
     this.manager = new SidecarManager({ runtime: speechRuntime, keepWarm: true, protocolVersion: 2,
+      readyMs: 180000,
       ...(twoStage ? { finalizationMs: 60000 } : {}),
       onTranscript: (segment) => {
         if (this.bridge?.permitsTranscript(segment)) {
@@ -70,6 +68,7 @@ export class SpeechService {
   }
 
   get selectedModel(): string { return this.model }
+  get backgroundWorkAllowed(): boolean { return this.manager.ready || this.initializationFailed }
   get selectedLanguage(): string | null { return this.language }
   get configuration() {
     return { ...this.startupTuning, model: this.model, twoStage: this.twoStage,
@@ -88,7 +87,10 @@ export class SpeechService {
 
   initialize(): Promise<void> {
     if (this.shuttingDown) return Promise.reject(new Error('Speech service is closing'))
-    this.initialization ??= this.manager.prewarm(this.model, this.language)
+    this.initialization ??= this.manager.prewarm(this.model, this.language).catch(error => {
+      this.initializationFailed = true
+      throw error
+    })
     return this.initialization
   }
 
@@ -115,6 +117,7 @@ export class SpeechService {
     catch {
       await this.manager.stop()
       this.initialization = undefined
+      this.initializationFailed = false
       if (!this.shuttingDown) void this.initialize().catch(() => undefined)
       throw new SidecarOperationError('The session could not finish completely. Unfinalized words may be missing. Wait for local speech to become ready before starting another session.')
     }
@@ -145,7 +148,9 @@ export async function initializeAppSpeech(window: BrowserWindow, preference = 'd
     if (appSpeech) { await appSpeech.initialize(); return }
     const sourceRoot = process.env.VINXA_SIDECAR_SOURCE ?? app.getAppPath()
     const twoStage = speechTuning(app.getPath('userData')).twoStage
-    const model = twoStage ? 'base' : preference === 'default' ? (process.env.VINXA_SPEECH_MODEL || 'base.en') : preference
+    // applySpeechTuning has already resolved UI settings into absent environment
+    // values. A legacy model stored with notes must not override this choice.
+    const model = twoStage ? 'base' : process.env.VINXA_SPEECH_MODEL || (preference === 'default' ? 'base.en' : preference)
     const runtime = resolveSidecarRuntime({ appPath: sourceRoot,
       resourcesPath: process.resourcesPath, packaged: app.isPackaged && !process.env.VINXA_SIDECAR_SOURCE },
       process.env.VINXA_SIDECAR_PYTHON, model)

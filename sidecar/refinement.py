@@ -76,7 +76,7 @@ def windows(spans, core_samples=96000, context_samples=4800):
                    min(end, core_end + context_samples))
 
 
-def refine_prepared(engine, prepared, *, beam_size=1, language='en-hi'):
+def refine_prepared(engine, prepared, *, beam_size=1, language='en-hi', on_progress=None):
     """Decode bounded windows; return only validated original-file timestamps.
 
     Overlap provides context. Midpoint ownership assigns each word to one core
@@ -137,6 +137,8 @@ def refine_prepared(engine, prepared, *, beam_size=1, language='en-hi'):
         chunks.append({'coreStartMs': core_start / 16, 'coreEndMs': core_end / 16,
                        'inputStartMs': left / 16, 'inputEndMs': right / 16,
                        'inferenceSeconds': result.inference_seconds, 'acceptedWords': len(accepted)})
+        if on_progress:
+            on_progress(len(chunks))
     warnings = []
     if rejected or outside:
         warnings.append('Some model word timestamps were rejected; inspect for missing words.')

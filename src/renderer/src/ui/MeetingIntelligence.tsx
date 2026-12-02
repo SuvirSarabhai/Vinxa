@@ -3,6 +3,7 @@ import type { MeetingCommand, MeetingDetail } from '../../../shared/meetings'
 import type { IntelligenceEdit, IntelligenceSection } from '../../../shared/intelligence'
 import type { SearchResult } from '../../../shared/phase4'
 import { transcriptSpeaker } from '../../../shared/speaker-label'
+import { RefinementReview } from './RefinementReview'
 import { actionSentence, discussionNotes, notesText, recordText } from '../../../shared/notes-format'
 import { timestamp } from './session'
 import { Icon } from './Icon'
@@ -60,8 +61,20 @@ export function MeetingDetailView({detail, command, busy, target}: {
     <p role="status">Recording {meeting.recordingStatus} · Notes {meeting.notesStatus}</p>
     {meeting.error && <p role="alert" className="error">{meeting.error}</p>}
     {meeting.notesMessage && <p className="notice">{meeting.notesMessage}</p>}
+    {!detail.refinement && <div className="notice" role="status">
+      <p>Transcript refinement was not enabled for this recording. The text shown is the saved live transcript.</p>
+      {meeting.recordingStatus === 'completed' && !detail.insights && <>
+        <p>Refine the saved audio with small using the current speech language and hotwords. Ollama is needed for notes, not refinement.</p>
+        <button disabled={busy} onClick={() => void command({ type: 'refinement', action: 'start', id: meeting.id })}>Refine saved audio with small</button>
+      </>}
+    </div>}
     {detail.refinement && <div className="notice" role="status">
-      <p>Transcript refinement: {detail.refinement.status}. {detail.refinement.message}</p>
+      <p>Transcript refinement: {detail.refinement.candidate ? 'ready for review' : detail.refinement.status}. {detail.refinement.message}</p>
+      <RefinementReview detail={detail} busy={busy} command={command} />
+      {meeting.recordingStatus === 'completed' && ['pending', 'skipped'].includes(detail.refinement.status) && !detail.insights &&
+        <button disabled={busy} onClick={() => void command({ type: 'refinement', action: 'start', id: meeting.id })}>
+          {detail.refinement.status === 'pending' ? 'Start queued refinement' : 'Refine saved audio with small'}
+        </button>}
       {meeting.recordingStatus === 'completed' && ['pending', 'running', 'failed'].includes(detail.refinement.status) && <>
         {detail.refinement.status === 'failed' && <button disabled={busy}
           onClick={() => void command({ type: 'refinement', action: 'retry', id: meeting.id })}>Retry refinement</button>}

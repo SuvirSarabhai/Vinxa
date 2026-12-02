@@ -23,6 +23,23 @@ function harness(saveConsent = vi.fn<(record: ConsentRecord) => Promise<void>>()
 }
 
 describe('SessionController', () => {
+  it('reports capture as starting until the backend confirms devices are running', async () => {
+    const target = harness()
+    let entered!: () => void, finish!: () => void
+    const waiting = new Promise<void>(resolve => { entered = resolve })
+    target.backend.start.mockImplementationOnce(async (_config, _id, callbacks) => {
+      entered()
+      await new Promise<void>(resolve => { finish = resolve })
+      callbacks.captureStarted?.()
+    })
+    target.controller.requestStart()
+    const starting = target.controller.confirm(config, true)
+    await waiting
+    expect(target.controller.snapshot()).toMatchObject({ state: 'recording', busy: true, captureReady: false })
+    finish(); await starting
+    expect(target.controller.snapshot()).toMatchObject({ busy: false, captureReady: true })
+    await target.controller.stop()
+  })
   it('clears the deleted meeting from snapshots and preserves an open consent request', async () => {
     const {controller,sessionId} = harness()
     controller.requestStart()

@@ -15,7 +15,42 @@ class Child extends EventEmitter {
   kill = vi.fn(() => true)
 }
 const request = { language: 'en-hi' as const, hotwords: 'Navya', inputs: { mic: 'D:/saved/microphone.wav' } }
+
+it('validates and delivers checkpoint events before completion', async () => {
+  const child = new Child(); fake.spawn.mockReturnValue(child)
+  const checkpoint = vi.fn()
+  const work = runRefinementWorker(request, new AbortController().signal, undefined, checkpoint)
+  const saved = { source: 'mic', key: 'b'.repeat(64), value: { words: [{ text: 'Navya', start: 0, end: 1600 }],
+    inference_seconds: .1, segments_filtered: 0, words_outside_window: 0 } }
+  child.stdout.emit('data', Buffer.from(JSON.stringify({ type: 'checkpoint', ...saved }) + '\n'))
+  expect(checkpoint).toHaveBeenCalledWith(saved)
+  child.stdout.emit('data', Buffer.from(JSON.stringify({ type: 'result', result: {} }) + '\n'))
+  child.emit('close', 0)
+  await expect(work).resolves.toEqual({})
+})
 afterEach(() => { vi.clearAllMocks(); fake.model = 'D:/models/small' })
+
+it('streams numeric refinement progress before the completed result', async () => {
+  const child = new Child(); fake.spawn.mockReturnValue(child)
+  const progress = vi.fn()
+  const work = runRefinementWorker(request, new AbortController().signal, progress)
+  child.stdout.emit('data', Buffer.from(JSON.stringify({type:'progress',source:'mic',phase:'transcribing',completed:1,total:4})+'\n'))
+  expect(progress).toHaveBeenCalledWith(expect.objectContaining({source:'mic',completed:1,total:4}))
+  child.stdout.emit('data', Buffer.from(JSON.stringify({type:'result',result:{text:'Complete'}})+'\n'))
+  child.emit('close',0)
+  await expect(work).resolves.toEqual({text:'Complete'})
+})
+
+it.each([false, true])('rejects impossible progress instead of leaving a misleading running job (listener=%s)', async withListener => {
+  const child = new Child(); fake.spawn.mockReturnValue(child)
+  const progress = vi.fn()
+  const work = runRefinementWorker(request, new AbortController().signal, withListener ? progress : undefined)
+  child.stdout.emit('data',Buffer.from(JSON.stringify({type:'progress',source:'mic',phase:'transcribing',completed:5,total:2})+'\n'))
+  expect(child.kill).toHaveBeenCalledOnce()
+  expect(progress).not.toHaveBeenCalled()
+  child.emit('close',null)
+  await expect(work).rejects.toThrow('Invalid refinement progress')
+})
 
 it('sends private configuration via a lifetime pipe and waits for complete UTF-8 output', async () => {
   const child = new Child(); fake.spawn.mockReturnValue(child)

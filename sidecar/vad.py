@@ -41,6 +41,10 @@ class SileroScorer:
             raise RuntimeError("Invalid Silero probability")
         return probability
 
+    def warmup(self):
+        self(np.zeros(WINDOW, dtype=np.float32))
+        self.reset()
+
 
 @dataclass(frozen=True)
 class VadSettings:

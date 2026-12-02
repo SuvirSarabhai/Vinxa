@@ -1,3 +1,4 @@
+import { SpeechConnection } from '../speech-connection'
 import { dialog, ipcMain, Notification, safeStorage, shell } from 'electron'
 import type { BrowserWindow } from 'electron'
 import { z } from 'zod'
@@ -23,6 +24,7 @@ export function installPhase5(options: {
   store: MeetingStore; controller: SessionController; library: BrowserWindow;
   openLibrary(): void; requestStart(): void; changed(): void;
   exclusive<T>(id: string, operation: () => Promise<T>, allowNotes?: boolean): Promise<T>
+  runBackground<T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T>
 }) {
   const { store, controller } = options
   let disposed = false
@@ -48,7 +50,8 @@ export function installPhase5(options: {
       case 'overview': return { message: 'Meeting tools are available from the workspace sidebar.',
         meetings: store.list().meetings.map(({ id, title }) => ({ id, title })), detecting: store.setting('meeting-detection') === 'true',
         encryption: await encryptionStatus(store.userData), speech: speechTuning(store.userData),
-        speechRuntime: getAppSpeech()?.configuration }
+        speechRuntime: getAppSpeech()?.configuration,
+        speechConnection: new SpeechConnection(store.userData).view(controller.snapshot().mode === 'online' ? 'online' : 'offline') }
       case 'bookmark': bookmark(); return { message: 'Bookmark saved.' }
       case 'detail': return { message: '', bookmarks: bookmarks(store, command.id),
         crm: z.array(z.object({ recordId: z.string(), endpoint: z.string(), status: z.string(), sentAt: z.number().nullable() }))
@@ -99,7 +102,7 @@ export function installPhase5(options: {
         const provider = config.provider === 'openai'
           ? new OpenAINotesProvider(config.openaiModel, () => settings.key(), () => {const latest = settings.get(); return latest.cloudEnabled && latest.provider === 'openai'}, config.timeoutSeconds * 1000)
           : new OllamaNotesProvider(config.ollamaModel, config.timeoutSeconds * 1000)
-        return answerMeetings(store, command, provider)
+        return options.runBackground(signal => answerMeetings(store, command, provider, AbortSignal.any([signal, lifetime.signal])))
       }
       case 'open-link': {
         const url = new URL(command.url)
@@ -108,8 +111,13 @@ export function installPhase5(options: {
         if (result.response === 1) await shell.openExternal(url.href)
         return {message: result.response === 1 ? 'Opened link in your browser.' : 'Link opening cancelled.'}
       }
+      case 'speech-connection': {
+        if (controller.snapshot().busy || !['idle','completed','error','interrupted'].includes(controller.getState())) throw new Error('Finish or cancel the current recording before changing speech mode.')
+        const speechConnection = new SpeechConnection(store.userData).save(command.value, controller.snapshot().mode === 'online' ? 'online' : 'offline')
+        return { message: 'Speech mode saved. Quit Vinxa from the tray and reopen to apply it.', speechConnection }
+      }
       case 'speech':
-        for (const model of command.value.twoStage ? ['base', 'small'] : [command.value.model]) {
+        for (const model of new SpeechConnection(store.userData).mode === 'online' ? [] : command.value.twoStage ? ['base', 'small'] : [command.value.model]) {
           if (!installedSpeechModel(process.resourcesPath, model)) throw new Error(`Download the ${model} speech model locally before selecting this configuration.`)
         }
         saveSpeechTuning(store.userData, command.value)

@@ -2,7 +2,14 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { speechTuningSchema } from '../../shared/phase5'
 import type { z } from 'zod'
+import { resolveSpeechLanguage } from '../speech-language'
+import type { RefinementConfig } from '../refinement'
 const filename = 'phase5-speech.json'
+export function refinementSettings(root: string, active?: { selectedLanguage: string | null; configuration: { hotwords: string } }): RefinementConfig {
+  const saved = speechTuning(root)
+  return { language: (active ? active.selectedLanguage : resolveSpeechLanguage('small', saved.language)) as RefinementConfig['language'],
+    hotwords: active?.configuration.hotwords ?? saved.hotwords }
+}
 export function speechTuning(root: string) {
   const path = join(root, filename)
   const defaults = {

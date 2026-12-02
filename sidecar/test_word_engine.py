@@ -1,10 +1,22 @@
 from types import SimpleNamespace
 from unittest.mock import Mock
+import sys
 
 import numpy as np
 import pytest
 
 from sidecar.engine import SpeechEngine, SpeechEngineError
+
+
+def prepare_warmup_backend(backend, monkeypatch):
+    backend.feature_extractor.return_value = np.zeros((80, 3000), np.float32)
+    backend.model.is_multilingual = True
+    class Tokenizer:
+        def __init__(self, *args, **kwargs):
+            self.sot_sequence = [1, 2, 3]
+        def encode(self, text):
+            return [4]
+    monkeypatch.setitem(sys.modules, 'faster_whisper.tokenizer', SimpleNamespace(Tokenizer=Tokenizer))
 
 
 def test_word_inference_model_reuse_quality_filters_and_warmup(tmp_path, monkeypatch):
@@ -20,6 +32,7 @@ def test_word_inference_model_reuse_quality_filters_and_warmup(tmp_path, monkeyp
     segment.no_speech_prob = 0.99
     segment.avg_logprob = -1.1
     assert not engine.transcribe_samples(np.zeros(16000)).words
+    prepare_warmup_backend(backend, monkeypatch)
     engine.warmup()
     assert constructor.call_count == 1
     assert backend.transcribe.call_args.kwargs["condition_on_previous_text"] is False
@@ -111,8 +124,12 @@ def test_optional_vocabulary_reaches_decoder_without_rewriting_output_and_not_si
     assert model.transcribe.call_args.kwargs['hotwords'] == 'Navya, Devansh, Aniket'
     assert [word.text for word in result.words] == [' actual']
     assert model.transcribe.call_args.kwargs['task'] == 'transcribe'
+    prepare_warmup_backend(model, monkeypatch)
+    calls = model.transcribe.call_count
     engine.warmup(language='en-hi')
-    assert 'hotwords' not in model.transcribe.call_args.kwargs
+    assert model.transcribe.call_count == calls  # No synthetic hypothesis or hotword echo.
+    assert model.model.detect_language.call_count == 1
+    assert model.model.generate.call_count == model.find_alignment.call_count == 2
     # An explicit empty setting disables inherited hints.
     assert SpeechEngine(cache_dir=tmp_path / 'cache', hotwords='').hotwords is None
 

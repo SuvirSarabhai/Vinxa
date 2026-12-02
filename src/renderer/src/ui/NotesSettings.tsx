@@ -30,12 +30,7 @@ export function NotesSettings() {
         setSettings(saved); setHasKey(apiKeyConfigured); setKey(''); setClearKey(false); setNotice('Notes settings saved.')
       }).catch(error => setError(error instanceof Error ? error.message : 'Settings could not be saved.')).finally(() => setBusy(false))
     }}>
-      <label className="field">Speech model size<select value={settings.speechModel} disabled={!loaded || busy}
-        onChange={event => setSettings({ ...settings, speechModel: notesSettingsSchema.shape.speechModel.parse(event.target.value) })}>
-        <option value="default">Startup default</option><option value="tiny.en">Tiny English</option>
-        <option value="base.en">Base English</option><option value="base">Base multilingual (lighter)</option><option value="small">Small multilingual</option>
-      </select></label>
-      <p className="field-help">Select an installed speech model. Save, then quit Vinxa from the tray and reopen it to apply.</p>
+      <p className="field-help">Transcription language, model and refinement are configured in Speech configuration above. Notes language only controls generated notes.</p>
       <label className="field">Notes language<select aria-label="Notes language" value={settings.notesLanguage} disabled={!loaded || busy}
         onChange={event => setSettings({...settings, notesLanguage: notesSettingsSchema.shape.notesLanguage.parse(event.target.value)})}>
         <option value="en">English</option><option value="hi">Hindi</option><option value="original">Original meeting language</option>
@@ -51,7 +46,7 @@ export function NotesSettings() {
       <label className="check"><input type="checkbox" checked={settings.cloudEnabled} disabled={!loaded || busy}
         onChange={event => setSettings({ ...settings, cloudEnabled: event.target.checked })} />
         I explicitly allow selected meeting transcript text and my questions to be sent to OpenAI for notes and Ask Vinxa when OpenAI is selected.</label>
-      <p className="field-help">Audio stays on this laptop. Local-only mode uses Ollama. OpenAI notes require both this consent and OpenAI as the selected provider.</p>
+      <p className="field-help">Ollama generates notes locally. Online speech mode separately sends audio to Deepgram. OpenAI notes require both this consent and OpenAI as the selected provider.</p>
       <label className="field">OpenAI model<input aria-label="OpenAI model" value={settings.openaiModel} disabled={!loaded || busy}
         onChange={event => setSettings({ ...settings, openaiModel: event.target.value })} /></label>
       <label className="field">OpenAI API key<input aria-label="OpenAI API key" type="password" autoComplete="off" value={key} disabled={!loaded || busy}

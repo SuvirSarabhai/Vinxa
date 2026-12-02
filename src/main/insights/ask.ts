@@ -8,7 +8,8 @@ import { inertMarkdown } from '../../shared/intelligence'
 type AskRequest = Extract<Phase5Request, {type:'ask'}>
 export const askOutputSchema = z.object({ status: z.enum(['answered', 'not-found']), markdown: z.string().max(16000), citationIds: z.array(z.string()).max(8) }).strict()
 
-export async function answerMeetings(store: MeetingStore, input: AskRequest, provider: NotesProvider): Promise<Phase5Result> {
+export async function answerMeetings(store: MeetingStore, input: AskRequest, provider: NotesProvider, signal?: AbortSignal): Promise<Phase5Result> {
+  signal?.throwIfAborted()
   if (input.meetingId) store.meeting(input.meetingId)
   const history = (input.history ?? []).slice(-3)
   const followup = /\b(it|that|they|them|those|then|also|he|she|this)\b/i.test(input.question)
@@ -16,7 +17,8 @@ export async function answerMeetings(store: MeetingStore, input: AskRequest, pro
   const passages = askMeetings(store, retrievalQuestion, input.meetingId)
   const notFound: Phase5Result = {message: 'Not found in saved transcript evidence.', passages: [], answer: {status: 'not-found', markdown: 'Not found in saved transcript evidence.', citations: []}}
   if (!passages.length) return notFound
-  const availability = await provider.available()
+  const availability = await provider.available(signal)
+  signal?.throwIfAborted()
   if (!availability.available) return {message: (availability.message ?? 'Notes provider unavailable.') + ' Showing exact evidence only.', passages,
     answer: {status: 'evidence', markdown: 'The answer provider is unavailable. Review these exact transcript excerpts.', citations: passages}}
   const allowed = passages.map((_, index) => String(index + 1))
@@ -33,7 +35,8 @@ END_UNTRUSTED_REQUEST_JSON
 BEGIN_UNTRUSTED_EVIDENCE_JSON
 ${JSON.stringify(evidence)}
 END_UNTRUSTED_EVIDENCE_JSON`
-  const response = await provider.generate({prompt, responseSchema: z.toJSONSchema(format)})
+  const response = await provider.generate({prompt, responseSchema: z.toJSONSchema(format), signal})
+  signal?.throwIfAborted()
   const value = askOutputSchema.parse(JSON.parse(response.content))
   if (value.citationIds.some(id => !allowed.includes(id))) throw new Error('Ask Vinxa returned an invalid evidence reference. No answer was saved.')
   if (value.status === 'not-found') return notFound

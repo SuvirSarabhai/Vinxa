@@ -33,7 +33,7 @@ function TranscriptView({ snapshot }: { snapshot: Phase2Snapshot }) {
           <div>
             <div className="segment-meta">
               <span className={`speaker ${segment.source}`}>
-                {transcriptSpeaker({...segment,speakerId:snapshot.speakerAssignments?.[segment.id]?.speakerId ?? (segment.source==='mic' && snapshot.config.microphoneMode!=='shared'?'you':'unknown')},names)}
+                {transcriptSpeaker({...segment,speakerId:snapshot.speakerAssignments?.[segment.id]?.speakerId ?? (snapshot.mode === 'online' ? segment.speakerId : (segment.source==='mic' && snapshot.config.microphoneMode!=='shared'?'you':'unknown'))},names)}
               </span>
               {snapshot.speakerAssignments?.[segment.id]?.status==='tentative' && <span className="partial-label">Tentative speaker</span>}
               {!segment.isFinal && <span className="partial-label">Partial</span>}
@@ -74,7 +74,7 @@ function TranscriptView({ snapshot }: { snapshot: Phase2Snapshot }) {
           <h3>
             {snapshot.state === 'recording'
               ? 'Listening for your first words'
-              : 'Ready to transcribe locally'}
+              : snapshot.mode === 'online' ? 'Ready for online transcription' : 'Ready to transcribe locally'}
           </h3>
           <p>
             {snapshot.state === 'recording'
@@ -84,7 +84,7 @@ function TranscriptView({ snapshot }: { snapshot: Phase2Snapshot }) {
           <small>
             {snapshot.mode === 'demo'
               ? 'Written sample transcript. No audio is captured.'
-              : 'Your live transcript is processed on this laptop.'}
+              : snapshot.mode === 'online' ? 'Selected audio is processed by Deepgram in the cloud.' : 'Your live transcript is processed on this laptop.'}
           </small>
         </div>
       )}

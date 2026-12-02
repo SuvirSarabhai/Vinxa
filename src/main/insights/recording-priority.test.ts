@@ -13,6 +13,14 @@ import type { RecordingBackend, BackendEvents } from '../../shared/phase2'
 const config = { title: 'Call', microphoneEnabled: true, systemAudioEnabled: false, microphoneDeviceId: null }
 const events: BackendEvents = { transcript: () => {}, levels: () => {}, notice: () => {}, failure: () => {} }
 const services: MeetingNotesService[] = [], stores: MeetingStore[] = [], folders: string[] = []
+function backgroundService() {
+  const folder = mkdtempSync(join(tmpdir(), 'vinxa-background-priority-')); folders.push(folder)
+  const store = new MeetingStore(folder); stores.push(store)
+  const settings = new NotesSettingsStore(store, { isEncryptionAvailable: () => false, encryptString: () => Buffer.alloc(0), decryptString: () => '' })
+  const service = new MeetingNotesService(store, settings, () => {})
+  services.push(service)
+  return service
+}
 afterEach(async () => {
   for (const notes of services.splice(0)) { const release = await notes.reserveRecording(); release() }
   for (const store of stores.splice(0)) if (store.db.open) store.close()
@@ -22,6 +30,71 @@ function backend() {
   return { mode: 'local' as const, start: vi.fn<RecordingBackend['start']>().mockResolvedValue(undefined),
     stop: vi.fn(async () => {}), pause: async () => {}, resume: async () => {} } satisfies RecordingBackend
 }
+
+it('cancels an active Ask operation before recording, blocks new asks until release and accepts a later ask', async () => {
+  const service = backgroundService()
+  let entered!: () => void, finish!: () => void, observed: AbortSignal | undefined
+  const receiving = new Promise<void>(resolve => { entered = resolve })
+  const work = service.runBackground(async signal => {
+    observed = signal; entered()
+    return new Promise<string>((_resolve, reject) => {
+      signal.addEventListener('abort', () => { finish = () => reject(new Error('Provider exited')) }, { once: true })
+    })
+  })
+  const outcome = work.catch(error => error as Error)
+  await receiving
+  let reserved = false
+  const reservation = service.reserveRecording().then(release => { reserved = true; return release })
+  await Promise.resolve()
+  expect(observed?.aborted).toBe(true)
+  expect(reserved).toBe(false)
+  await expect(service.runBackground(async () => 'blocked')).rejects.toThrow('Stop recording')
+  finish()
+  const release = await reservation
+  expect(await outcome).toEqual(expect.objectContaining({ message: 'Provider exited' }))
+  expect(service.isRunning()).toBe(false)
+  release()
+  await expect(service.runBackground(async () => 'new answer')).resolves.toBe('new answer')
+})
+
+it('serializes background questions so they share the notes/refinement CPU queue', async () => {
+  const service = backgroundService(), order: string[] = []
+  let entered!: () => void, finish!: () => void
+  const receiving = new Promise<void>(resolve => { entered = resolve })
+  const first = service.runBackground(async () => {
+    order.push('first'); entered()
+    await new Promise<void>(resolve => { finish = resolve })
+    return 'first answer'
+  })
+  await receiving
+  const second = service.runBackground(async () => { order.push('second'); return 'second answer' })
+  await Promise.resolve()
+  expect(order).toEqual(['first'])
+  finish()
+  await expect(Promise.all([first, second])).resolves.toEqual(['first answer', 'second answer'])
+  expect(order).toEqual(['first', 'second'])
+})
+
+it('closing cancels the active question and prevents a queued question from reaching its provider', async () => {
+  const service = backgroundService()
+  let entered!: () => void
+  const receiving = new Promise<void>(resolve => { entered = resolve })
+  const active = service.runBackground(async signal => {
+    entered()
+    return new Promise<string>((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new Error('Cancelled')), { once: true })
+    })
+  })
+  const firstOutcome = active.catch(() => 'cancelled')
+  await receiving
+  const secondProvider = vi.fn(async () => 'unexpected')
+  const queuedOutcome = service.runBackground(secondProvider).catch(() => 'cancelled')
+  await service.close()
+  expect(await firstOutcome).toBe('cancelled')
+  expect(await queuedOutcome).toBe('cancelled')
+  expect(secondProvider).not.toHaveBeenCalled()
+  expect(service.isRunning()).toBe(false)
+})
 
 it('reserves notes priority before capture starts and releases it after Stop', async () => {
   const capture = backend(), release = vi.fn(), retry = vi.fn()
