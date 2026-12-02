@@ -200,6 +200,15 @@ export const migrations = [{
       LEFT JOIN voice_speakers s ON s.meetingId=a.meetingId AND s.id=a.speakerId
       LEFT JOIN speakers c ON c.meetingId=a.meetingId AND c.source='mic';
   `
+}, {
+  version: 8,
+  sql: `
+    CREATE TABLE IF NOT EXISTS meeting_refinements (
+      meetingId TEXT PRIMARY KEY REFERENCES meetings(id) ON DELETE CASCADE,
+      status TEXT NOT NULL CHECK(status IN ('pending','running','completed','failed','skipped')),
+      config TEXT NOT NULL, message TEXT NOT NULL, originalTranscript TEXT, result TEXT
+    );
+  `
 }]
 
 export function migrate(db: Database.Database): void {
@@ -216,5 +225,11 @@ export function migrate(db: Database.Database): void {
       db.exec(migration.sql)
       db.prepare('INSERT INTO schema_migrations VALUES (?,?)').run(migration.version, Date.now())
     }).immediate()
+  }
+  // Both branches introduced a version 6 migration. Databases opened on main
+  // already have refinement data at that version, so add the other branch's
+  // notes schema after the versioned migrations when it is absent.
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='notes_sections'").get()) {
+    db.transaction(() => db.exec(migrations[5].sql))()
   }
 }

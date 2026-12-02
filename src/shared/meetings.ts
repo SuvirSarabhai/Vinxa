@@ -21,13 +21,15 @@ export const meetingSchema = z.object({
 }).strict()
 export type Meeting = z.infer<typeof meetingSchema>
 export const actionItemSchema = meetingInsightsSchema.shape.actionItems.element.extend({ id: z.string().uuid() })
+export const refinementStatusSchema = z.object({ status: z.enum(['pending', 'running', 'completed', 'failed', 'skipped']), message: z.string() })
 export const meetingDetailSchema = z.object({
   meeting: meetingSchema, transcript: z.array(transcriptSegmentSchema),
   insights: meetingInsightsSchema.nullable(), actions: z.array(actionItemSchema),
   speakers: z.object({ mic: title, system: title }).catchall(z.string()),
   diarization: diarizationViewSchema.optional(),
   bookmarks: z.array(bookmarkSchema).optional(),
-  intelligence: intelligenceMetaSchema.optional()
+  intelligence: intelligenceMetaSchema.optional(),
+  refinement: refinementStatusSchema.optional()
 }).strict()
 export type MeetingDetail = z.infer<typeof meetingDetailSchema>
 export const librarySchema = z.object({
@@ -53,6 +55,7 @@ export const settingsUpdateSchema = notesSettingsSchema.extend({
 })
 export const meetingCommandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('diarization'), id: meetingIdSchema, command: speakerCommandSchema }).strict(),
+  z.object({ type: z.literal('refinement'), id: meetingIdSchema, action: z.enum(['retry', 'use-live']) }).strict(),
   z.object({ type: z.literal('rename'), id: meetingIdSchema, title }).strict(),
   z.object({ type: z.literal('speaker'), id: meetingIdSchema, source: audioSourceSchema, name: title }).strict(),
   z.object({ type: z.literal('action'), id: meetingIdSchema, actionId: z.string().uuid(), status: z.enum(['pending', 'done']) }).strict(),

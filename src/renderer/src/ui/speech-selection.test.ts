@@ -1,7 +1,7 @@
 import {expect,it} from 'vitest'
 import {selectSpeechLanguage,selectSpeechModel} from './speech-selection'
 
-const initial={language:'en' as const,model:'base.en' as const,hotwords:'',vadThreshold:0.5,vadRelease:0.35}
+const initial={twoStage:false,language:'en' as const,model:'base.en' as const,hotwords:'',vadThreshold:0.5,vadRelease:0.35}
 
 it('selects the multilingual base model for non-English language modes',()=>{
   for(const language of ['hinglish','auto','hi'] as const){

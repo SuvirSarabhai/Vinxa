@@ -71,7 +71,8 @@ export class MeetingStore implements MeetingRepository, TranscriptRepository {
     for (const speaker of diarization.speakers) if (!speaker.mergedInto) names[speaker.id] = speaker.displayName
     names.unknown = 'Unknown'
     const topics = topicNotes(this, id)
-    return meetingDetailSchema.parse({ meeting, transcript: this.transcript(id), actions, speakers: names, diarization, bookmarks: bookmarks(this, id), intelligence: intelligenceMeta(this, id),
+    const refinement = this.db.prepare('SELECT status,message FROM meeting_refinements WHERE meetingId=?').get(id)
+    return meetingDetailSchema.parse({ meeting, transcript: this.transcript(id), actions, speakers: names, diarization, bookmarks: bookmarks(this, id), intelligence: intelligenceMeta(this, id), refinement,
       insights: notes ? { summary: notes.summary, ...(topics.length ? {notes: topics} : {}), decisions,
         actionItems: actions.map(row => { const { id: _id, ...action } = z.object({
           id: z.string(), task: z.string(), owner: z.string().nullable(), due: z.string().nullable(), status: z.enum(['pending', 'done'])

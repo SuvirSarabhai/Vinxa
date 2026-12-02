@@ -5,6 +5,12 @@ regeneration with edit protection and undo, review status, copy/export,
 language settings, and evidence-based Ask Vinxa. See
 [usage, validation and remaining model-quality checks](docs/meeting-intelligence.md).
 
+Two-model workflow: new local recordings use multilingual base for live captions,
+then small refines saved audio before notes. Library includes refinement status,
+retry and an explicit live-transcript fallback. See [configuration and user-run
+checks](docs/two-model-workflow.md). The merged implementation has passed the
+repository tests and build; hardware performance has not been benchmarked.
+
 Notes follow-up: recordings complete after audio/text saving, and notes run in
 the background so transcript exports do not wait for the model. See
 [implementation and user-run checks](docs/notes-background-generation-fix.md).

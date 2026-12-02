@@ -24,6 +24,9 @@ import { OllamaNotesProvider } from './insights/ollama'
 import { OpenAINotesProvider } from './insights/openai'
 import { withRecordingPriority } from './insights/recording-priority'
 import { editIntelligence, reviewIntelligence, undoIntelligence } from './db/intelligence'
+import { MeetingRefinement } from './refinement'
+import { runRefinementWorker } from './refinement-worker'
+import { getAppSpeech } from './speech-service'
 
 export function installMeetings(window: BrowserWindow, recording: RecordingBackend, store: MeetingStore, onDeleted: (id: string) => void) {
   markInterrupted(store)
@@ -39,12 +42,19 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
       if (!disposed && !window.isDestroyed()) window.webContents.send(ipcChannels.meetingsChanged)
     })
   }
-  const notes = new MeetingNotesService(store, settings, changed)
+  const refinement = new MeetingRefinement(store, runRefinementWorker, changed)
+  refinement.recover()
+  const notes = new MeetingNotesService(store, settings, changed, undefined, refinement)
   const disk=new DiskSpace(store.userData,changed)
   const operations=new Set<string>()
   const pendingOperations=new Set<Promise<unknown>>()
   const diarization=withDiarization(recording,store,changed,process.env.VINXA_SIDECAR_SOURCE || app.getAppPath())
-  const persisted=withMeetingPersistence(diarization.backend, store, notes, changed)
+  const persisted=withMeetingPersistence(diarization.backend, store, notes, changed, undefined, id => {
+    const speech = getAppSpeech()
+    if (speech?.configuration.twoStage) refinement.register(id, {
+      language: speech.selectedLanguage as 'en' | 'hi' | 'en-hi' | null, hotwords: speech.configuration.hotwords
+    })
+  })
   const priority = withRecordingPriority(persisted, notes, () => operations.size > 0, () => {
     setImmediate(() => { if (!disposed) void queue.tick().catch(() => undefined) })
   })
@@ -102,6 +112,27 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
     })
   })
   handle(ipcChannels.meetingsGet, input => store.get(meetingIdSchema.parse(input)))
+  handle(ipcChannels.refinementCommand, async input => {
+    const command = meetingCommandSchema.parse(input)
+    if (command.type !== 'refinement') throw new Error('Invalid refinement command.')
+    if (priority.reserved || operations.size || deletionPending(store, command.id)) throw new Error('Finish recording or the current operation first.')
+    if (store.meeting(command.id).recordingStatus !== 'completed') throw new Error('Finish saving the recording first.')
+    const state = store.get(command.id).refinement?.status
+    if (!state || (command.action === 'retry' ? state !== 'failed' : !['pending', 'running', 'failed'].includes(state))) {
+      throw new Error('This refinement operation is no longer available. Refresh the meeting.')
+    }
+    operations.add(command.id)
+    const work = (async () => {
+      await notes.cancel(command.id)
+      if (command.action === 'retry') refinement.retry(command.id)
+      else refinement.useLive(command.id)
+      changed()
+    })()
+    pendingOperations.add(work)
+    try { await work } finally { operations.delete(command.id); pendingOperations.delete(work) }
+    void queue.tick().catch(() => undefined)
+    return store.get(command.id)
+  })
   handle(ipcChannels.settingsGet, () => settings.get())
   handle(ipcChannels.settingsSet, input => {
     const update = settingsUpdateSchema.parse(input)
@@ -120,6 +151,7 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
     handle(channel, async input => {
       const command = meetingCommandSchema.parse(input)
       if (command.type !== kind) throw new Error('Meeting command does not match its channel.')
+      if (command.type === 'refinement') throw new Error('Refinement has a separate command handler.')
       if(operations.size||deletionPending(store,command.id))throw new Error('Another operation or deletion is pending for this meeting.')
       if (command.type === 'notes' && (priority.reserved || store.db.prepare("SELECT 1 FROM meetings WHERE recordingStatus IN ('recording','paused','stopping')").get())) {
         throw new Error('Stop the active recording before generating notes so the model does not slow live transcription.')
@@ -161,7 +193,7 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
       disk.close()
       if (queued) clearImmediate(queued)
       channels.forEach(channel => ipcMain.removeHandler(channel))
-      try { await queue.close();await notes.drain();await Promise.allSettled(pendingOperations) } finally { networkGuard.detach();store.close() }
+      try { await notes.close();await queue.close();await Promise.allSettled(pendingOperations) } finally { networkGuard.detach();store.close() }
     }
   }
 }

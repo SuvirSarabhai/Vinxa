@@ -23,7 +23,7 @@ export async function deleteMeeting(store:MeetingStore,id:string,erase=eraseFile
  const paths=await managedFiles(store.userData,id,[meeting.microphoneAudioPath,meeting.systemAudioPath])
  store.db.transaction(()=>{
   store.db.prepare("INSERT INTO deletion_jobs VALUES (?,'files',NULL) ON CONFLICT(meetingId) DO UPDATE SET error=NULL").run(id)
-  for(const table of ['speaker_edits','speaker_assignments','speaker_turns','voice_speakers','diarization_sessions','bookmarks','crm_deliveries','notes_sections','notes_versions','insight_meta','note_evidence','transcript_segments','meeting_notes','decisions','action_items','notes_queue'])store.db.prepare('DELETE FROM '+table+' WHERE meetingId=?').run(id)
+  for(const table of ['speaker_edits','speaker_assignments','speaker_turns','voice_speakers','diarization_sessions','bookmarks','crm_deliveries','meeting_refinements','notes_sections','notes_versions','insight_meta','note_evidence','transcript_segments','meeting_notes','decisions','action_items','notes_queue'])store.db.prepare('DELETE FROM '+table+' WHERE meetingId=?').run(id)
   store.db.prepare('DELETE FROM notes_fts WHERE meetingId=?').run(id)
   store.notesStatus(id,'failed','Deletion in progress. If interrupted, use Delete meeting again to finish.')
  })()

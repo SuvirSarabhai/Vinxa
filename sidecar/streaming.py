@@ -134,7 +134,9 @@ class StreamingPipeline:
         self.last_dequeued = {}
         self.sources = {}
         self.final_spool = FinalSpool(config['sessionId'], root=os.environ.get('VINXA_INFERENCE_SPOOL_ROOT'))
-        self.queue = FairQueue(config["enabledSources"], self.settings.queue_per_source, spool=self.final_spool)
+        self.post_refinement = os.environ.get('VINXA_POST_RECORDING_REFINEMENT') == '1'
+        self.queue = FairQueue(config["enabledSources"], self.settings.queue_per_source,
+                               spool=self.final_spool, latest_only=self.post_refinement)
         self.queue.observe = self._observe_queue
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="vinxa-inference")
         self.worker = None
@@ -143,6 +145,7 @@ class StreamingPipeline:
         self.inference_seconds = 0.0
         self.last_slow_warning = float('-inf')
         self.last_backlog_warning = float('-inf')
+        self.live_jobs_deferred = 0
         self.vad_executor = ThreadPoolExecutor(max_workers=len(config["enabledSources"]), thread_name_prefix="vinxa-vad")
         self.outbox = asyncio.Queue(maxsize=self.settings.event_queue_size)
         self.sender = None
@@ -153,6 +156,8 @@ class StreamingPipeline:
         self.idle.set()
 
     def _observe_queue(self, stage, job):
+        if stage == 'queue_deferred_to_refinement':
+            self.live_jobs_deferred += 1
         self.diagnostics.record(stage, job.source, job.end - job.start, start=job.start, end=job.end,
                                 utterance=job.utterance.number, final=job.final,
                                 age_ms=(monotonic() - job.created) * 1000, queue_depth=self.queue.depth)
@@ -215,7 +220,10 @@ class StreamingPipeline:
 
     async def _flush_events(self):
         if not self.emission_failed:
-            await asyncio.wait_for(self.outbox.join(), 5)
+            try:
+                await asyncio.wait_for(self.outbox.join(), 5)
+            except TimeoutError:
+                raise ProtocolError('EVENT_DRAIN_TIMEOUT', 'Transcript delivery did not finish. Saved audio is retained; check the meeting in Library.') from None
 
     async def status(self, status, **extra):
         await self._emit({"type": "status", "status": status, **extra})
@@ -311,7 +319,10 @@ class StreamingPipeline:
             raise ProtocolError("INVALID_CONTROL", "Active source requires an explicit gap control")
         if sample < state.expected:
             raise ProtocolError("INVALID_CONTROL", "Source timeline cannot move backward")
-        await asyncio.wait_for(state.inbox.join(), 15)
+        try:
+            await asyncio.wait_for(state.inbox.join(), 15)
+        except TimeoutError:
+            raise ProtocolError('SOURCE_DRAIN_TIMEOUT', 'Captured audio could not finish entering transcription. Saved audio is retained; check the meeting in Library.') from None
         await self._clear_source(state, sample)
         state.anchored, state.ended, state.ending = True, False, False
         state.accounting.upstream_dropped += dropped
@@ -501,6 +512,11 @@ class StreamingPipeline:
             # Keep unprocessed audio in order; only move beyond a prefix once
             # it was decoded as a full empty window or its text was committed.
             end = min(end, start + round(self.settings.window_seconds * 16000))
+        if self.post_refinement:
+            # Caption freshness takes priority. The complete original WAV, not
+            # this ring buffer or caption queue, is the small model's input.
+            end = observed_end
+            start = max(start, end - round(self.settings.window_seconds * 16000))
         samples, start = state.buffer.snapshot(start, end)
         if not len(samples):
             return
@@ -515,6 +531,12 @@ class StreamingPipeline:
         if final:
             self.queue.refresh_final_preview(job, round(self.settings.window_seconds * 16000))
         accepted = self.queue.put(job)
+        if self.post_refinement and self.live_jobs_deferred:
+            self.live_jobs_deferred = 0
+            if monotonic() - self.last_backlog_warning >= 15:
+                self.last_backlog_warning = monotonic()
+                await self.error('LIVE_COVERAGE_DEFERRED',
+                    'Older live caption work was deferred to small. Original audio is saved separately; review refinement in Library after Stop.')
         if not accepted and final:
             self.idle.clear()
             try:
@@ -538,6 +560,13 @@ class StreamingPipeline:
         lost = max(0, end - max(start, state.lost_through))
         state.lost_through = max(state.lost_through, end)
         if lost:
+            if self.post_refinement:
+                self.diagnostics.record('live_coverage_deferred', state.source, lost, start=start, end=end)
+                if monotonic() - self.last_backlog_warning >= 15:
+                    self.last_backlog_warning = monotonic()
+                    await self.error('LIVE_COVERAGE_DEFERRED',
+                        'Live captions could not cover all speech. Small will process the separately saved audio after Stop; review refinement in Library.')
+                return
             reason = {"Uncommitted audio exceeded the bounded buffer": 1,
                       "Uncommitted audio moved outside the rolling window": 2,
                       "Finalization audio could not be queued": 3,
@@ -668,7 +697,7 @@ class StreamingPipeline:
         return True
 
     def _refresh_preview(self, state, job):
-        """Refresh live work without skipping audio that has never been decoded.
+        """Refresh live work using the selected live/history retention policy.
 
         Closed utterances/finals own immutable snapshots. Never extend those
         into a later speaker turn, or change the job's original queue age.
@@ -678,9 +707,9 @@ class StreamingPipeline:
         start = max(job.start, job.utterance.agreement.committed_through -
                     round(self.settings.overlap_seconds * 16000),
                     job.utterance.preview_scanned_through - round(self.settings.overlap_seconds * 16000))
-        if job.preview_only:
-            # Provisional-only work can show current speech without discarding
-            # older final work or moving its text/retention cursor forward.
+        if job.preview_only or self.post_refinement:
+            # Speculative previews and two-stage captions prefer current speech.
+            # Only two-stage mode delegates missed history to the saved WAV.
             start = max(start, state.buffer.start,
                         state.buffer.end - round(self.settings.window_seconds * 16000))
         if start < state.buffer.start:
@@ -894,7 +923,10 @@ class StreamingPipeline:
         if isinstance(padding, bool) or not isinstance(padding, int) or not 0 <= padding < 1600:
             raise ProtocolError("INVALID_CONTROL", "Invalid final frame padding")
         state.ending = True
-        await asyncio.wait_for(state.inbox.join(), 15)
+        try:
+            await asyncio.wait_for(state.inbox.join(), 15)
+        except TimeoutError:
+            raise ProtocolError('SOURCE_DRAIN_TIMEOUT', 'Captured audio could not finish entering transcription. Saved audio is retained; check the meeting in Library.') from None
         await self._require(source)
         if state.held is None and padding:
             raise ProtocolError("INVALID_CONTROL", "Padding requires a final audio frame")
@@ -916,7 +948,7 @@ class StreamingPipeline:
     async def pause(self):
         await self._require()
         if all(state.ended for state in self.sources.values()):
-            await asyncio.wait_for(self.idle.wait(), 30)
+            await self._wait_for_finalization()
             await self._flush_events()
         self.paused = True
         for state in self.sources.values():
@@ -945,8 +977,24 @@ class StreamingPipeline:
             for source, state in self.sources.items():
                 if not state.ended:
                     await self.source_end(source)
-            await asyncio.wait_for(self.idle.wait(), 30)
+            await self._wait_for_finalization()
         await self._flush_events()
+
+    async def _wait_for_finalization(self):
+        try:
+            await asyncio.wait_for(self.idle.wait(), 5 if self.post_refinement else 30)
+        except TimeoutError:
+            if not self.post_refinement:
+                raise ProtocolError('FINALIZATION_TIMEOUT',
+                    'Live transcription could not finish within 30 seconds. Saved audio is retained; recover the meeting in Library.') from None
+            # Do not drain historical caption jobs before the full-WAV pass.
+            # Any native call already running is awaited by close(); cancelling
+            # an asyncio future alone cannot stop that native thread.
+            self.queue.clear()
+            for state in self.sources.values():
+                state.epoch += 1
+            await self.error('LIVE_FINALIZATION_DEFERRED',
+                'Some live captions were unfinished at Stop or Pause. Saved audio is retained for small refinement after Stop.')
 
     async def close(self):
         if self.close_task is None:

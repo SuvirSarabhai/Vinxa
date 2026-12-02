@@ -8,10 +8,11 @@ import { withMeetingPersistence } from './persistent-recording-backend'
 import { SessionController } from './session-controller'
 import { MeetingNotesService } from './insights/meeting-notes'
 import { NotesSettingsStore } from './insights/settings'
+import { MeetingRefinement } from './refinement'
 const folders: string[] = [], stores: MeetingStore[] = [], services: MeetingNotesService[] = []
 const config = { title: 'Saved session', microphoneEnabled: true, systemAudioEnabled: true, microphoneDeviceId: null }
 afterEach(async () => { await Promise.all(services.splice(0).map(service => service.drain())); for (const s of stores.splice(0)) if (s.db.open) s.close(); for (const f of folders.splice(0)) rmSync(f, { recursive: true, force: true }) })
-function setup(fail = false) {
+function setup(fail = false, twoStage = false) {
   const folder = mkdtempSync(join(tmpdir(), 'vinxa-persistence-')); folders.push(folder)
   const store = new MeetingStore(folder); stores.push(store)
   let callbacks: BackendEvents, id: string
@@ -33,15 +34,41 @@ function setup(fail = false) {
   const settings = new NotesSettingsStore(store, {
     isEncryptionAvailable: () => true, encryptString: text => Buffer.from(text), decryptString: bytes => bytes.toString()
   })
+  const refine = vi.fn(async () => {
+    const meeting = store.meeting(id)
+    expect(meeting.recordingStatus).toBe('completed')
+    expect(readFileSync(meeting.microphoneAudioPath!).readUInt32LE(40)).toBe(3200)
+    expect(readFileSync(meeting.systemAudioPath!).readUInt32LE(40)).toBe(3200)
+    return { version: 1, model: 'small', processingSeconds: 0.1, sources: {
+      mic: { status: 'completed', sampleCount: 1600, warnings: [], segments: [{ text: 'Refined words', start_ms: 0, end_ms: 100 }] },
+      system: { status: 'silent_or_empty', sampleCount: 1600, warnings: [], segments: [] }
+    } }
+  })
+  const refinement = twoStage ? new MeetingRefinement(store, refine, () => {}) : undefined
   const notes = new MeetingNotesService(store, settings, () => {}, () => ({
     name: 'mock', model: 'unavailable', available: async () => ({ available: false }), generate: vi.fn()
-  }))
-  const wrapped = withMeetingPersistence(backend, store, notes, () => {})
+  }), refinement)
+  const wrapped = withMeetingPersistence(backend, store, notes, () => {}, undefined,
+    twoStage ? id => refinement!.register(id, { language: 'en-hi', hotwords: 'Navya' }) : undefined)
   services.push(notes)
   const controller = new SessionController(wrapped, async () => {})
-  return { store, backend, controller, wrapped, notes, folder }
+  return { store, backend, controller, wrapped, notes, folder, refine }
 }
 describe('Stop persistence integration (real SQLite/files, mock capture/provider)', () => {
+  it('automatically hands finalized WAVs to small exactly once after Stop and retains the live transcript', async () => {
+    const test = setup(false, true)
+    test.controller.requestStart(); await test.controller.confirm(config, true)
+    const id = test.controller.snapshot().sessionId!
+    expect(test.store.get(id).refinement?.status).toBe('pending')
+    expect(test.refine).not.toHaveBeenCalled()
+    await Promise.all([test.controller.stop(), test.controller.stop()])
+    await test.notes.drain()
+    expect(test.refine).toHaveBeenCalledOnce()
+    expect(test.store.get(id).refinement?.status).toBe('completed')
+    expect(test.store.transcript(id)[0].text).toBe('Refined words')
+    expect(test.store.db.prepare('SELECT originalTranscript FROM meeting_refinements WHERE meetingId=?').get(id))
+      .toEqual({ originalTranscript: expect.stringContaining('Final buffered words') })
+  })
   it('drains final text and audio, survives duplicate Stop and restart', async () => {
     const test = setup()
     test.controller.requestStart(); await test.controller.confirm(config, true)

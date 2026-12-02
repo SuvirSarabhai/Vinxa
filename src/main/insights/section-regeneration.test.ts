@@ -24,8 +24,21 @@ function fixture(content:unknown){
   const settings=new NotesSettingsStore(store,{isEncryptionAvailable:()=>false,encryptString:()=>Buffer.alloc(0),decryptString:()=>''})
   const provider={name:'mock',model:'mock',available:vi.fn(async()=>({available:true})),generate:vi.fn(async(_request:NotesRequest)=>({content:JSON.stringify(content),metrics:{durationMs:1}}))} satisfies NotesProvider
   const service=new MeetingNotesService(store,settings,()=>{},()=>provider)
-  return {store,id,source,provider,service}
+  return {store,id,source,provider,service,settings}
 }
+
+it('generates notes from the transcript saved by refinement',async()=>{
+  const {store,id,source,provider,settings}=fixture({summary:'The refined plan was discussed.',summarySourceId:'1'})
+  const refinement={ensure:vi.fn(async()=>{
+    store.db.prepare('UPDATE transcript_segments SET text=? WHERE meetingId=? AND id=?')
+      .run('The refined plan uses PostgreSQL 17.',id,source)
+  })}
+  const service=new MeetingNotesService(store,settings,()=>{},()=>provider,refinement)
+  await service.generate(id,{section:'summary'})
+  expect(refinement.ensure).toHaveBeenCalledOnce()
+  expect(JSON.stringify(provider.generate.mock.calls[0][0])).toContain('The refined plan uses PostgreSQL 17.')
+  expect(store.get(id).insights?.summary).toBe('The refined plan was discussed.')
+})
 
 it('regenerates Summary with one section-only request and preserves other saved sections',async()=>{
   const {store,id,provider,service}=fixture({summary:'The backend migration risk was discussed.',summarySourceId:'1'})

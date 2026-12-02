@@ -14,7 +14,7 @@ export function speechTuning(root: string) {
 }
 export function saveSpeechTuning(root: string, input: z.input<typeof speechTuningSchema>): void {
   const value = speechTuningSchema.parse(input)
-  if (value.language !== 'en' && value.model.endsWith('.en')) throw new Error('Hinglish, Auto and Hindi modes require a multilingual model: base or small.')
+  if (!value.twoStage && value.language !== 'en' && value.model.endsWith('.en')) throw new Error('Hinglish, Auto and Hindi modes require a multilingual model: base or small.')
   const path = join(root, filename), temporary = path + '.tmp'
   writeFileSync(temporary, JSON.stringify(value))
   renameSync(temporary, path)

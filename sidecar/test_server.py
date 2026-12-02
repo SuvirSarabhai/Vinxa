@@ -1,10 +1,12 @@
 import asyncio
+import builtins
 import json
 import os
 from pathlib import Path
 import secrets
 import shutil
 import sys
+import sysconfig
 import uuid
 
 import pytest
@@ -15,8 +17,70 @@ from sidecar.protocol import validate
 from sidecar.server import SidecarServer
 
 
+CLI_STARTUP_SECONDS = 30  # Cold Windows interpreter/dependency imports, not live caption latency.
+
+
+async def cli_process(environment, cwd=None):
+    environment = dict(environment)
+    environment.pop('VINXA_DIAGNOSTICS_PATH', None)
+    environment.pop('VINXA_DIAGNOSTICS_DIR', None)
+    executable = sys.executable
+    if sys.platform == 'win32' and sys.prefix != sys.base_prefix:
+        # Own the interpreter PID, not the venv redirector. Killing only the
+        # redirector can leave Python alive holding the stdout/stderr pipes.
+        executable = sys._base_executable
+        environment['PYTHONPATH'] = os.pathsep.join(filter(None, [sysconfig.get_path('purelib'), environment.get('PYTHONPATH')]))
+        environment['PYTHONNOUSERSITE'] = '1'
+    return await asyncio.create_subprocess_exec(executable, '-m', 'sidecar.server',
+        cwd=cwd or Path(__file__).resolve().parents[1], env=environment,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+
+
+async def stop_cli(process):
+    if process.returncode is None:
+        try:
+            process.kill()
+        except ProcessLookupError:
+            pass
+    await asyncio.wait_for(process.communicate(), 15)
+
+
+async def cli_wait(operation, phase, timeout=CLI_STARTUP_SECONDS):
+    try:
+        return await asyncio.wait_for(operation, timeout)
+    except TimeoutError:
+        pytest.fail(f'Sidecar CLI timed out during {phase} after {timeout}s. '
+                    'Close Vinxa/model workloads and retry this test in isolation; no child output is logged.', pytrace=False)
+
+
 def transport_server(*args, **kwargs):
     return SidecarServer(*args, pipeline_factory=None, **kwargs)
+
+
+def test_invalid_cli_identity_is_rejected_before_transport_dependencies(monkeypatch):
+    from sidecar import server
+    def forbidden():
+        raise AssertionError('Invalid launch imported transport dependencies')
+    monkeypatch.setattr(server, '_load_transport', forbidden)
+    monkeypatch.setenv('VINXA_SIDECAR_TOKEN', '')
+    monkeypatch.setenv('VINXA_SIDECAR_SESSION_ID', 'private-marker')
+    monkeypatch.setenv('VINXA_SIDECAR_GENERATION', '0')
+    with pytest.raises(ValueError, match='Invalid sidecar launch'):
+        asyncio.run(server.run_from_environment())
+    assert 'VINXA_SIDECAR_TOKEN' not in os.environ
+
+
+def test_default_listener_does_not_import_speech_before_authentication(monkeypatch):
+    original_import = builtins.__import__
+    def guarded(name, *args, **kwargs):
+        if name.split('.')[0] in {'numpy', 'faster_whisper', 'onnxruntime', 'ctranslate2'} or name in {'streaming', 'sidecar.streaming'}:
+            raise AssertionError('Speech dependency imported before authentication')
+        return original_import(name, *args, **kwargs)
+    monkeypatch.setattr(builtins, '__import__', guarded)
+    async def run():
+        async with SidecarServer(secrets.token_hex(32), str(uuid.uuid4()), 0) as server:
+            assert server.port > 0 and server.pipeline is None
+    asyncio.run(run())
 
 
 def config(server, token):
@@ -236,11 +300,10 @@ def test_cli_readiness_actual_process_and_stdout_privacy():
         token, session_id = secrets.token_hex(32), str(uuid.uuid4())
         environment = {**os.environ, "VINXA_SIDECAR_TOKEN": token,
                        "VINXA_SIDECAR_SESSION_ID": session_id, "VINXA_SIDECAR_GENERATION": "0"}
-        process = await asyncio.create_subprocess_exec(sys.executable, "-m", "sidecar.server",
-                                                       cwd=Path(__file__).resolve().parents[1], env=environment,
-                                                       stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        process = await cli_process(environment)
         try:
-            line = await asyncio.wait_for(process.stdout.readline(), 10)
+            line = await cli_wait(process.stdout.readline(), 'listening handshake')
+            assert line, 'Sidecar exited before its listening handshake; child output withheld for privacy.'
             handshake = validate("listening", json.loads(line))
             async with connect(f"ws://127.0.0.1:{handshake['port']}", proxy=None) as socket:
                 payload = {**json.loads(Path(__file__).with_name("fixtures").joinpath("protocol.json").read_text())["bases"]["config"],
@@ -251,13 +314,11 @@ def test_cli_readiness_actual_process_and_stdout_privacy():
                                                "generation": 0, "requestId": str(uuid.uuid4())}))
                 while (await receive(socket, timeout=20)).get("status") != "stopped":
                     pass
-            stdout, stderr = await asyncio.wait_for(process.communicate(), 5)
+            stdout, stderr = await cli_wait(process.communicate(), 'clean shutdown', 15)
             assert process.returncode == 0 and stdout == b"" and stderr == b""
             assert token.encode() not in line
         finally:
-            if process.returncode is None:
-                process.kill()
-                await process.communicate()
+            await stop_cli(process)
     asyncio.run(run())
 
 
@@ -304,36 +365,32 @@ def test_browser_origin_and_url_credentials_rejected_without_logging(caplog):
 
 def test_startup_failure_has_safe_message_only():
     async def run():
-        environment = {**os.environ, "VINXA_SIDECAR_TOKEN": "", "VINXA_SIDECAR_SESSION_ID": "private-marker"}
-        process = await asyncio.create_subprocess_exec(sys.executable, "-m", "sidecar.server", env=environment,
-                                                       stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        environment = {**os.environ, "VINXA_SIDECAR_TOKEN": "", "VINXA_SIDECAR_SESSION_ID": "private-marker",
+                       "VINXA_SIDECAR_GENERATION": "0"}
+        process = await cli_process(environment)
         try:
-            stdout, stderr = await asyncio.wait_for(process.communicate(), 10)
+            stdout, stderr = await cli_wait(process.communicate(), 'invalid-launch rejection')
             assert process.returncode == 1 and stdout == b""
             assert stderr.decode().splitlines() == ["Sidecar startup or transport failed; verify local runtime configuration."]
         finally:
-            if process.returncode is None:
-                process.kill()
-                await process.communicate()
+            await stop_cli(process)
     asyncio.run(run())
 
 
 def test_missing_packaged_schema_has_no_traceback_or_sensitive_path(tmp_path):
     package = tmp_path / "sidecar"
     package.mkdir()
-    for name in ("__init__.py", "server.py", "protocol.py", "session.py"):
+    for name in ("__init__.py", "server.py", "protocol.py", "session.py", "diagnostics.py", "network_policy.py"):
         shutil.copyfile(Path(__file__).with_name(name), package / name)
 
     async def run():
-        process = await asyncio.create_subprocess_exec(sys.executable, "-m", "sidecar.server", cwd=tmp_path,
-                                                       env={**os.environ, "PYTHONPATH": str(tmp_path)},
-                                                       stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        process = await cli_process({**os.environ, "PYTHONPATH": str(tmp_path),
+            "VINXA_SIDECAR_TOKEN": secrets.token_hex(32), "VINXA_SIDECAR_SESSION_ID": str(uuid.uuid4()),
+            "VINXA_SIDECAR_GENERATION": "0"}, cwd=tmp_path)
         try:
-            stdout, stderr = await asyncio.wait_for(process.communicate(), 10)
+            stdout, stderr = await cli_wait(process.communicate(), 'missing-schema rejection')
             assert process.returncode == 1 and stdout == b""
             assert stderr.decode().splitlines() == ["Sidecar startup or transport failed; verify local runtime configuration."]
         finally:
-            if process.returncode is None:
-                process.kill()
-                await process.communicate()
+            await stop_cli(process)
     asyncio.run(run())

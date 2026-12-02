@@ -10,6 +10,7 @@ export { MeetingDetailView } from './MeetingIntelligence'
 function date(value: number): string { return new Date(value).toLocaleString() }
 function message(error: unknown): string { return error instanceof Error ? error.message : 'Meeting data could not be loaded.' }
 
+
 export function SavedMeetings({ openTarget }: { openTarget?: SearchResult | null }) {
   const [target,setTarget]=useState<SearchResult|null>(null)
   const [library, setLibrary] = useState<LibraryData | null>(null)

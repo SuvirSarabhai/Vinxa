@@ -15,7 +15,7 @@ export function Phase5Tools({ embedded = false, demo = false }: { embedded?: boo
   const [error, setError] = useState('')
   const [endpoint, setEndpoint] = useState('http://127.0.0.1:4319/vinxa/decisions')
   const [recordId, setRecordId] = useState('demo-client')
-  const [speech, setSpeech] = useState({ language: 'en' as 'hinglish'|'auto'|'en'|'hi', model: 'base.en' as 'tiny.en'|'base.en'|'base'|'small', hotwords: '', vadThreshold: 0.5, vadRelease: 0.35 })
+  const [speech, setSpeech] = useState({ twoStage: true, language: 'en' as 'hinglish'|'auto'|'en'|'hi', model: 'base.en' as 'tiny.en'|'base.en'|'base'|'small', hotwords: '', vadThreshold: 0.5, vadRelease: 0.35 })
   async function refresh() {
     const value = await window.vinxaPhase5.request({ type: 'overview' })
     setOverview(value)
@@ -86,13 +86,16 @@ export function Phase5Tools({ embedded = false, demo = false }: { embedded?: boo
       <section className="panel"><h2>Speech configuration</h2><p>Applies after quitting and reopening. For English/Hindi speech, choose Hinglish with multilingual base (lighter) or small (heavier). Hinglish limits language detection to English and Hindi, excluding Urdu; Auto considers all supported languages. Recognition and script can still be imperfect. Battery power can reduce CPU throughput.</p>
         {overview?.speechRuntime && <details><summary>Active speech settings</summary>
           <p>{overview.speechRuntime.model} · {overview.speechRuntime.language} · {overview.speechRuntime.ready ? 'Ready' : 'Not ready'}</p>
+          {overview.speechRuntime.twoStage && <p>Two-model mode: base live → small after Stop → notes. Follow refinement in Library.</p>}
           <p>Hotwords: {overview.speechRuntime.hotwords || 'None'}</p>
           {overview.speechRuntime.encoderContextSeconds && <p>Live encoder context: {overview.speechRuntime.encoderContextSeconds}s minimum; expands to retain all audio.</p>}
           <p>CPU threads: {overview.speechRuntime.cpuThreads} · Beam size: {overview.speechRuntime.beamSize} · Update interval: {overview.speechRuntime.intervalSeconds}s · Window: {overview.speechRuntime.windowSeconds}s · VAD: {overview.speechRuntime.vadThreshold}/{overview.speechRuntime.vadRelease}</p>
           <p>These are the current engine settings. Saving changes below applies after Quit and restart. PowerShell overrides can differ from saved settings.</p>
         </details>}
         <form onSubmit={e => submit(e, { type: 'speech', value: speech })}>
-          <label>Model<select value={speech.model} onChange={e => setSpeech(current=>selectSpeechModel(current,e.target.value as typeof current.model))}>
+          <label className="check"><input type="checkbox" checked={speech.twoStage} onChange={e => setSpeech({ ...speech, twoStage: e.target.checked })} />Use base live and small after Stop</label>
+          <p>Small refines saved audio before notes. Language and hotwords apply to both stages.</p>
+          <label>Single-model choice<select disabled={speech.twoStage} value={speech.model} onChange={e => setSpeech(current=>selectSpeechModel(current,e.target.value as typeof current.model))}>
             <option value="tiny.en">tiny.en (English only)</option><option value="base.en">base.en (English only)</option><option value="base">base (multilingual, lighter)</option><option value="small">small (multilingual, heavier)</option></select></label>
           <label>Language<select value={speech.language} onChange={e => setSpeech(current=>selectSpeechLanguage(current,e.target.value as typeof current.language))}><option value="hinglish">Hinglish (English + Hindi only)</option><option value="auto">Auto (all supported languages)</option><option value="en">English (fixed)</option><option value="hi">Hindi (fixed)</option></select></label>
           <label>Hotwords<input type="text" maxLength={200} value={speech.hotwords} placeholder="Navya, Devansh, Aniket" onChange={e => setSpeech({ ...speech, hotwords: e.target.value })} /></label>

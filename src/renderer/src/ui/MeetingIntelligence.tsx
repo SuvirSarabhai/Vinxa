@@ -60,6 +60,16 @@ export function MeetingDetailView({detail, command, busy, target}: {
     <p role="status">Recording {meeting.recordingStatus} · Notes {meeting.notesStatus}</p>
     {meeting.error && <p role="alert" className="error">{meeting.error}</p>}
     {meeting.notesMessage && <p className="notice">{meeting.notesMessage}</p>}
+    {detail.refinement && <div className="notice" role="status">
+      <p>Transcript refinement: {detail.refinement.status}. {detail.refinement.message}</p>
+      {meeting.recordingStatus === 'completed' && ['pending', 'running', 'failed'].includes(detail.refinement.status) && <>
+        {detail.refinement.status === 'failed' && <button disabled={busy}
+          onClick={() => void command({ type: 'refinement', action: 'retry', id: meeting.id })}>Retry refinement</button>}
+        <button disabled={busy} onClick={() => void command({ type: 'refinement', action: 'use-live', id: meeting.id })}>
+          {detail.refinement.status === 'running' ? 'Cancel refinement and use live transcript' : 'Use live transcript for notes'}
+        </button>
+      </>}
+    </div>}
     <div className="intelligence-toolbar">
       <button disabled={!detail.insights} onClick={() => void copy(false)}>Copy notes</button>
       <button disabled={!detail.insights} onClick={() => void copy(true)}>Copy Markdown</button>

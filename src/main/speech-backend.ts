@@ -164,6 +164,7 @@ export function createSpeechBackend(window: BrowserWindow): RecordingBackend {
         try { await bridge?.stop() }
         finally {
           active = false
+          callbacks?.discardPartials?.()
           await capture?.abort().catch(() => undefined)
           callbacks?.levels(null, null)
           capture = undefined; bridge = undefined; callbacks = undefined; sessionId = undefined; paused = false

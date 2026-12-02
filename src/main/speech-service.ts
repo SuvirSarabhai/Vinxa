@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { resolveSpeechLanguage } from './speech-language'
+import { speechTuning } from './phase5/speech'
 import { app, ipcMain } from 'electron'
 import type { BrowserWindow } from 'electron'
 import { ipcChannels } from '../shared/ipc-channels'
@@ -27,12 +28,12 @@ export class SpeechService {
     intervalSeconds: string; windowSeconds: string; encoderContextSeconds: string; vadThreshold: string; vadRelease: string }
 
   constructor(runtime: SidecarRuntime, window: SpeechWindow,
-    private readonly model = 'base.en', private readonly language: string | null = 'en') {
+    private readonly model = 'base.en', private readonly language: string | null = 'en', private readonly twoStage = false) {
     this.target = window
     const environment = { ...process.env, ...runtime.env }
     this.startupTuning = {
       hotwords: (environment.VINXA_SPEECH_HOTWORDS ?? '').replace(/\s+/g, ' ').trim(),
-      cpuThreads: environment.VINXA_CPU_THREADS ?? '4', beamSize: environment.VINXA_BEAM_SIZE ?? '1',
+      cpuThreads: environment.VINXA_CPU_THREADS ?? '4', beamSize: twoStage ? '1' : environment.VINXA_BEAM_SIZE ?? '1',
       intervalSeconds: environment.VINXA_STREAM_INTERVAL_SECONDS ?? '1',
       windowSeconds: environment.VINXA_STREAM_WINDOW_SECONDS ?? '6',
       encoderContextSeconds: environment.VINXA_ENCODER_CONTEXT_SECONDS ?? '6',
@@ -42,6 +43,7 @@ export class SpeechService {
       if (!this.target.isDestroyed()) this.target.webContents.send(channel, payload)
     }
     const speechRuntime: SidecarRuntime = { ...runtime, env: { ...runtime.env,
+      VINXA_POST_RECORDING_REFINEMENT: twoStage ? '1' : '0',
       VINXA_SPEECH_HOTWORDS: this.startupTuning.hotwords,
       VINXA_CPU_THREADS: this.startupTuning.cpuThreads, VINXA_BEAM_SIZE: this.startupTuning.beamSize,
       VINXA_STREAM_INTERVAL_SECONDS: this.startupTuning.intervalSeconds,
@@ -51,6 +53,7 @@ export class SpeechService {
     } }
     // Keep the displayed configuration and restarted child processes aligned.
     this.manager = new SidecarManager({ runtime: speechRuntime, keepWarm: true, protocolVersion: 2,
+      ...(twoStage ? { finalizationMs: 60000 } : {}),
       onTranscript: (segment) => {
         if (this.bridge?.permitsTranscript(segment)) {
           send(ipcChannels.transcriptSegment, segment)
@@ -69,7 +72,7 @@ export class SpeechService {
   get selectedModel(): string { return this.model }
   get selectedLanguage(): string | null { return this.language }
   get configuration() {
-    return { ...this.startupTuning, model: this.model,
+    return { ...this.startupTuning, model: this.model, twoStage: this.twoStage,
       language: this.language === 'en-hi' ? 'hinglish' : this.language ?? 'auto', ready: this.manager.ready }
   }
 
@@ -141,17 +144,18 @@ export async function initializeAppSpeech(window: BrowserWindow, preference = 'd
     }
     if (appSpeech) { await appSpeech.initialize(); return }
     const sourceRoot = process.env.VINXA_SIDECAR_SOURCE ?? app.getAppPath()
-    const model = preference === 'default' ? (process.env.VINXA_SPEECH_MODEL || 'base.en') : preference
+    const twoStage = speechTuning(app.getPath('userData')).twoStage
+    const model = twoStage ? 'base' : preference === 'default' ? (process.env.VINXA_SPEECH_MODEL || 'base.en') : preference
     const runtime = resolveSidecarRuntime({ appPath: sourceRoot,
       resourcesPath: process.resourcesPath, packaged: app.isPackaged && !process.env.VINXA_SIDECAR_SOURCE },
       process.env.VINXA_SIDECAR_PYTHON, model)
-    if (preference !== 'default') {
+    if (twoStage || preference !== 'default') {
       const path = installedSpeechModel(process.resourcesPath, model)
       if (!path) throw new Error('Selected speech model is no longer installed.')
       runtime.env = { ...runtime.env, VINXA_SPEECH_MODEL_PATH: path }
     }
     appSpeech = new SpeechService(runtime, window, model,
-      resolveSpeechLanguage(model, process.env.VINXA_SPEECH_LANGUAGE ?? 'en'))
+      resolveSpeechLanguage(model, process.env.VINXA_SPEECH_LANGUAGE ?? 'en'), twoStage)
     setWarmBridgeFactory((owner, target) => appSpeech!.createBridge(owner, target))
     await appSpeech.initialize()
   } catch {
