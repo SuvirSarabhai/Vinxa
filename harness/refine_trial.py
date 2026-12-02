@@ -1,7 +1,6 @@
 """Offline small-model trial on a completed Vinxa meeting; never updates the app."""
 import argparse
 from contextlib import closing
-from dataclasses import asdict
 import json
 import os
 from pathlib import Path
@@ -11,8 +10,11 @@ from time import perf_counter
 from uuid import uuid4
 import wave
 
+import numpy as np
+
 from sidecar.engine import SpeechEngine, SpeechEngineError
 from sidecar.audio_utils import AudioValidationError
+from sidecar.refinement import prepare_audio, refine_prepared, speech_spans
 
 
 def load_meeting(profile, selector):
@@ -73,7 +75,8 @@ def write_transcript(path, rows):
                          f"{row['source']}: {row['text']}\n")
 
 
-def run_trial(profile, selector, output, *, threads=4, beam=5, engine_factory=SpeechEngine):
+def run_trial(profile, selector, output, *, threads=4, beam=1, compare_beams=False,
+              engine_factory=SpeechEngine, detector=speech_spans):
     profile, output = Path(profile).resolve(), Path(output).resolve()
     if output.is_relative_to(profile):
         raise ValueError('Choose an output directory outside the Vinxa profile.')
@@ -82,7 +85,8 @@ def run_trial(profile, selector, output, *, threads=4, beam=5, engine_factory=Sp
     if not 1 <= threads <= 16 or not 1 <= beam <= 5:
         raise ValueError('Use 1–16 CPU threads and beam size 1–5.')
     meeting, baseline, inputs, hints = load_meeting(profile, selector)
-    info = {source: wav_info(path) for source, path in inputs.items()}
+    for path in inputs.values():
+        wav_info(path)
     # Explicit offline loading: this trial never downloads a model.
     engine = engine_factory('small', device='cpu', compute_type='int8',
                             cpu_threads=threads, local_files_only=True, hotwords=hints)
@@ -91,30 +95,63 @@ def run_trial(profile, selector, output, *, threads=4, beam=5, engine_factory=Sp
     print(f"Meeting: {meeting['id']} | {meeting['title']}", flush=True)
     print(f"Trial output: {output}", flush=True)
     started = perf_counter()
-    refined, sources = [], {}
+    beams = [1, 5] if compare_beams else [beam]
     report = {'meetingId': meeting['id'], 'model': 'small', 'language': 'en-hi',
-              'device': 'cpu', 'computeType': 'int8', 'threads': threads, 'beamSize': beam,
-              'hotwords': hints, 'vadFilter': True, 'sources': sources,
+              'device': 'cpu', 'computeType': 'int8', 'threads': threads,
+              'hotwords': hints, 'speechGate': 'Silero with original audio offsets',
+              'coreWindowSeconds': 6, 'overlapContextSeconds': 0.3,
+              'encoderContextMinimumSeconds': getattr(engine, 'encoder_context_seconds', None),
+              'beamOrder': beams, 'runs': [],
               'baselineModel': 'Not recorded per meeting; verify base in Active speech settings before recording.',
               'appUpdated': False, 'accuracy': 'Not scored; compare with the actual spoken reference.',
               'status': 'running'}
     try:
+        prepared = {}
+        preparation_started = perf_counter()
         for source, path in inputs.items():
-            duration, nonzero = info[source]
-            if not nonzero:
-                sources[source] = {'status': 'silent_or_empty', 'audioSeconds': duration}
-                continue
-            print(f"Refining {source}: {duration:.1f}s of saved audio…", flush=True)
-            result = engine.transcribe(path, language='en-hi', beam_size=beam, use_hotwords=True, vad_filter=True)
-            sources[source] = {'status': 'completed', 'audioSeconds': duration,
-                'modelLoadSeconds': result.model_load_seconds, 'inferenceSeconds': result.inference_seconds,
-                'realTimeFactor': result.rtf, 'segments': [asdict(segment) for segment in result.segments]}
-            refined.extend({'source': source, 'text': segment.text, 'startMs': segment.start_ms,
-                            'endMs': segment.end_ms} for segment in result.segments)
-        write_transcript(output / 'small-refined-transcript.txt', refined)
-        report['status'] = 'completed'
+            with wave.open(str(path), 'rb') as audio:
+                samples = np.frombuffer(audio.readframes(audio.getnframes()), dtype='<i2').astype(np.float32) / 32768
+            prepared[source] = prepare_audio(samples, detector)
+        report['audioPreparationSeconds'] = perf_counter() - preparation_started
+        if any(audio.spans for audio in prepared.values()):
+            setup_started = perf_counter()
+            engine.load()
+            engine.warmup(language='en-hi')
+            report['modelSetupSeconds'] = perf_counter() - setup_started
+            report['modelLoadSeconds'] = engine.model_load_seconds
+        else:
+            report['modelSetupSeconds'] = report['modelLoadSeconds'] = 0
+        for selected_beam in beams:
+            run_started = perf_counter()
+            refined, sources = [], {}
+            run = {'beamSize': selected_beam, 'sources': sources, 'status': 'running'}
+            report['runs'].append(run)
+            for source, audio in prepared.items():
+                print(f"Refining {source}, beam {selected_beam}: {audio.stats['detectedSpeechSeconds']:.1f}s detected speech…", flush=True)
+                result = refine_prepared(engine, audio, beam_size=selected_beam)
+                sources[source] = result
+                refined.extend({'source': source, 'text': segment['text'], 'startMs': segment['start_ms'],
+                                'endMs': segment['end_ms']} for segment in result['segments'])
+            filename = f'small-beam-{selected_beam}-transcript.txt' if compare_beams else 'small-refined-transcript.txt'
+            write_transcript(output / filename, refined)
+            run['transcriptFile'] = filename
+            run['processingWallSeconds'] = perf_counter() - run_started
+            run['status'] = 'needs_review' if any(source['warnings'] for source in sources.values()) else 'completed'
+        if not compare_beams:
+            report['beamSize'] = beam
+            report['sources'] = report['runs'][0]['sources']
+        report['status'] = 'needs_review' if any(run['status'] == 'needs_review' for run in report['runs']) else 'completed'
+    except KeyboardInterrupt:
+        report['status'] = 'cancelled'
+        for run in report['runs']:
+            if run['status'] == 'running':
+                run['status'] = 'cancelled'
+        raise
     except Exception:
         report['status'] = 'failed'
+        for run in report['runs']:
+            if run['status'] == 'running':
+                run['status'] = 'failed'
         raise
     finally:
         report['totalRefinementWallSeconds'] = perf_counter() - started
@@ -130,12 +167,18 @@ def main():
     parser.add_argument('--profile', type=Path, default=Path(os.environ.get('APPDATA', Path.home())) / 'vinxa-desktop')
     parser.add_argument('--output', type=Path, default=Path(tempfile.gettempdir()) / f'vinxa-base-small-trial-{uuid4().hex}')
     parser.add_argument('--threads', type=int, default=4)
-    parser.add_argument('--beam', type=int, default=5)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--beam', type=int, default=1, choices=range(1, 6))
+    mode.add_argument('--compare-beams', action='store_true', help='Compare beam 1 then 5 on identical windows with one warmed model')
     args = parser.parse_args()
     try:
-        report = run_trial(args.profile, args.meeting, args.output, threads=args.threads, beam=args.beam)
-        print(f"Completed in {report['totalRefinementWallSeconds']:.1f}s. Meeting and notes were not changed.")
+        report = run_trial(args.profile, args.meeting, args.output, threads=args.threads,
+                           beam=args.beam, compare_beams=args.compare_beams)
+        print(f"Trial {report['status']} in {report['totalRefinementWallSeconds']:.1f}s. Meeting and notes were not changed.")
         return 0
+    except KeyboardInterrupt:
+        print('Trial cancelled; check the new output folder for partial results.')
+        return 130
     except (ValueError, OSError, sqlite3.Error, wave.Error, EOFError, SpeechEngineError, AudioValidationError) as error:
         print(f'Trial failed: {error}')
         return 1

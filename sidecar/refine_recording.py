@@ -1,0 +1,72 @@
+"""One offline refinement request over stdin/stdout. The desktop owns persistence."""
+import json
+import os
+import sys
+import threading
+import wave
+from time import perf_counter
+
+import numpy as np
+
+from .engine import SpeechEngine
+from .refinement import prepare_audio, refine_prepared
+
+
+def refine_recording(request, engine_factory=SpeechEngine, detector=None):
+    language = request['language']
+    if language not in ('en', 'hi', 'en-hi', None):
+        raise ValueError('Unsupported refinement language')
+    inputs = request['inputs']
+    if not inputs or set(inputs) - {'mic', 'system'}:
+        raise ValueError('Invalid audio sources')
+    engine = engine_factory('small', device='cpu', compute_type='int8', cpu_threads=4,
+                            local_files_only=True, model_path=request['modelPath'],
+                            hotwords=request['hotwords'])
+    sources = {}
+    started = perf_counter()
+    # Sequential sources and bounded decoder windows. No live model runs here.
+    for source, path in inputs.items():
+        with wave.open(path, 'rb') as audio:
+            if (audio.getframerate(), audio.getnchannels(), audio.getsampwidth(), audio.getcomptype()) != (16000, 1, 2, 'NONE'):
+                raise ValueError('Expected 16 kHz mono PCM WAV')
+            count = audio.getnframes()
+            if count > 16000 * 60 * 60:
+                raise ValueError('Automatic refinement currently supports up to one hour per source')
+            raw = audio.readframes(count)
+            if len(raw) != count * 2:
+                raise ValueError('Truncated audio')
+        samples = np.frombuffer(raw, dtype='<i2').astype(np.float32) / 32768
+        del raw
+        prepared = prepare_audio(samples, **({'detector': detector} if detector else {}))
+        sources[source] = refine_prepared(engine, prepared, language=language)
+        del prepared, samples
+    return {'version': 1, 'model': 'small', 'sources': sources,
+            'processingSeconds': perf_counter() - started}
+
+
+def main():
+    from .network_policy import install
+    install()
+    try:
+        # Configuration and paths never appear in process arguments or logs.
+        line = sys.stdin.buffer.readline(32769)
+        if len(line) > 32768 or not line.endswith(b'\n'):
+            raise ValueError('Invalid refinement request')
+        request = json.loads(line)
+        # The parent keeps stdin open for our lifetime. If it crashes, do not
+        # leave native inference competing with a newly launched recording.
+        def parent_closed():
+            os.read(sys.stdin.fileno(), 1)
+            os._exit(2)
+        threading.Thread(target=parent_closed, daemon=True).start()
+        result = refine_recording(request)
+        sys.stdout.buffer.write(json.dumps(result, ensure_ascii=False, allow_nan=False).encode('utf-8'))
+        sys.stdout.buffer.flush()
+        return 0
+    except Exception:
+        sys.stderr.write('Small refinement failed. Check cached model, WAV files and local runtime.\n')
+        return 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

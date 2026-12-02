@@ -2,11 +2,13 @@ import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ipcChannels } from '../shared/ipc-channels'
 
-const fake = vi.hoisted(() => ({ managers: [] as any[], failRuntime: false,
+const fake = vi.hoisted(() => ({ managers: [] as any[], failRuntime: false, twoStage: false,
   handlers: new Map<string, any>() }))
-vi.mock('electron', () => ({ app: { getAppPath: () => 'D:/test', isPackaged: false },
+vi.mock('./phase5/speech', () => ({ speechTuning: () => ({ twoStage: fake.twoStage }) }))
+vi.mock('electron', () => ({ app: { getAppPath: () => 'D:/test', getPath: () => 'D:/test', isPackaged: false },
   ipcMain: { handle: (name: string, fn: any) => fake.handlers.set(name, fn) } }))
 vi.mock('./sidecar-manager', () => ({
+  installedSpeechModel: (_root: string, model: string) => 'D:/models/' + model,
   SidecarOperationError: class extends Error {},
   resolveSidecarRuntime: () => { if (fake.failRuntime) throw new Error('private-init-string'); return { command: 'test' } },
   SidecarManager: class {
@@ -22,8 +24,23 @@ vi.mock('./sidecar-manager', () => ({
     constructor(readonly options: any) { fake.managers.push(this) }
   }
 }))
-beforeEach(() => { vi.resetModules(); fake.managers.length = 0; fake.failRuntime = false; fake.handlers.clear() })
+beforeEach(() => { vi.resetModules(); fake.managers.length = 0; fake.failRuntime = false; fake.twoStage = false; fake.handlers.clear() })
 afterEach(() => vi.unstubAllEnvs())
+
+it('uses multilingual base and beam one in two-stage mode despite a saved or environment small preference', async () => {
+  fake.twoStage = true
+  vi.stubEnv('VINXA_SPEECH_MODEL', 'small')
+  vi.stubEnv('VINXA_SPEECH_MODEL_PATH', 'D:/models/small')
+  vi.stubEnv('VINXA_BEAM_SIZE', '5')
+  vi.stubEnv('VINXA_SPEECH_LANGUAGE', 'hinglish')
+  const service = await import('./speech-service')
+  await service.initializeAppSpeech({ isDestroyed: () => false, webContents: { send: vi.fn(), mainFrame: {} } } as any, 'small')
+  expect(service.getAppSpeech()?.configuration).toMatchObject({ model: 'base', twoStage: true, beamSize: '1', language: 'hinglish' })
+  expect(fake.managers[0].prewarm).toHaveBeenCalledWith('base', 'en-hi')
+  expect(fake.managers[0].options.runtime.env.VINXA_SPEECH_MODEL_PATH).toBe('D:/models/base')
+  expect(fake.managers[0].options.runtime.env.VINXA_POST_RECORDING_REFINEMENT).toBe('1')
+  expect(fake.managers[0].options.finalizationMs).toBe(60000)
+})
 
 it('shows the active startup settings independently of later environment changes', async () => {
   vi.stubEnv('VINXA_SPEECH_HOTWORDS', 'Navya, Devansh, Aniket')
@@ -39,6 +56,7 @@ it('shows the active startup settings independently of later environment changes
     VINXA_SPEECH_HOTWORDS: 'Navya, Devansh, Aniket', VINXA_CPU_THREADS: '6', VINXA_BEAM_SIZE: '2',
     VINXA_ENCODER_CONTEXT_SECONDS: '6'
   })
+  expect(fake.managers[0].options.runtime.env.VINXA_POST_RECORDING_REFINEMENT).toBe('0')
 })
 
 it('warms the multilingual model with nullable language for automatic mixed speech', async () => {

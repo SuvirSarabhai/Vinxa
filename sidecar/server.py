@@ -11,18 +11,22 @@ import sys
 from time import perf_counter as monotonic
 
 _STARTUP_ERROR = "Sidecar startup or transport failed; verify local runtime configuration.\n"
-try:
+_transport_loaded = False
+
+
+def _load_transport():
+    # Invalid launches should fail before importing third-party packages or
+    # checking the wire schema. Importing this module is intentionally light.
+    global _transport_loaded, Diagnostics, serve, ConnectionClosed
+    global MAX_MESSAGE_BYTES, ProtocolError, encode_event, parse_frame, parse_json, validate, Session
+    if _transport_loaded:
+        return
     from .diagnostics import Diagnostics
     from websockets.asyncio.server import serve
     from websockets.exceptions import ConnectionClosed
-
     from .protocol import MAX_MESSAGE_BYTES, ProtocolError, encode_event, parse_frame, parse_json, validate
     from .session import Session
-except Exception:
-    if __name__ == "__main__":
-        sys.stderr.write(_STARTUP_ERROR)
-        raise SystemExit(1) from None
-    raise RuntimeError("Sidecar dependencies or wire schema are unavailable") from None
+    _transport_loaded = True
 
 # WebSocket library debug/error output can contain peer data. Use safe errors only.
 _logger = logging.Logger("vinxa.sidecar.transport")
@@ -35,6 +39,7 @@ class SidecarServer:
     def __init__(self, token: str, session_id: str, generation: int, *,
                  auth_timeout=10.0, admission_seconds=30.0, clock=monotonic,
                  pipeline_factory=_DEFAULT_PIPELINE):
+        _load_transport()
         # Use the approved schema for trusted launch identity too.
         validate("control", {"type": "ping", "sessionId": session_id, "generation": generation,
                              "requestId": "00000000-0000-4000-8000-000000000001"})
@@ -54,9 +59,6 @@ class SidecarServer:
         self._expiry_task = None
         self._active = 0
         self.finished = asyncio.Event()
-        if pipeline_factory is _DEFAULT_PIPELINE:
-            from .streaming import StreamingPipeline
-            pipeline_factory = StreamingPipeline
         self.pipeline_factory = pipeline_factory
         self.pipeline = self._boot = None
         self.config = None
@@ -125,6 +127,13 @@ class SidecarServer:
                 pass
 
     def _make_pipeline(self, config, emit):
+        if self.pipeline_factory is _DEFAULT_PIPELINE:
+            # Admission and authentication don't require NumPy or speech code.
+            # Keep the heavier import out of the listening handshake path.
+            from .streaming import StreamingPipeline
+            if self.retained_engine is not None:
+                return StreamingPipeline(config, emit, engine=self.retained_engine, prewarmed=True)
+            return StreamingPipeline(config, emit)
         if self.retained_engine is None:
             return self.pipeline_factory(config, emit)
         from .streaming import StreamingPipeline
@@ -325,8 +334,12 @@ async def run_from_environment():
     token = os.environ.pop("VINXA_SIDECAR_TOKEN", "")
     session_id = os.environ.get("VINXA_SIDECAR_SESSION_ID", "")
     generation_text = os.environ.get("VINXA_SIDECAR_GENERATION", "")
-    if not generation_text.isascii() or not generation_text.isdecimal() or len(generation_text) > 16:
-        raise ProtocolError("INVALID_LAUNCH", "Invalid sidecar launch configuration")
+    # Cheap rejection before loading transport/schema dependencies. The server
+    # still performs full wire-schema validation before binding a socket.
+    if (re.fullmatch(r"[0-9a-f]{64}", token) is None or
+            re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", session_id) is None or
+            not generation_text.isascii() or not generation_text.isdecimal() or len(generation_text) > 16):
+        raise ValueError("Invalid sidecar launch configuration")
     server = SidecarServer(token, session_id, int(generation_text))
     async with server:
         loop = asyncio.get_running_loop()
@@ -347,9 +360,9 @@ async def run_from_environment():
 
 
 def main():
-    from sidecar.network_policy import install
-    install()
     try:
+        from sidecar.network_policy import install
+        install()
         asyncio.run(run_from_environment())
         return 0
     except KeyboardInterrupt:

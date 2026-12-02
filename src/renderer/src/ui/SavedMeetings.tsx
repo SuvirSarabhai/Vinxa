@@ -32,6 +32,16 @@ export function MeetingDetailView({ detail, command, busy, target }: {
     <p role="status">Recording {meeting.recordingStatus} · Notes {meeting.notesStatus}</p>
     {meeting.error && <p className="error" role="alert">{meeting.error}</p>}
     {meeting.notesMessage && <p className="notice">{meeting.notesMessage}</p>}
+    {detail.refinement && <div className="notice" role="status">
+      <p>Transcript refinement: {detail.refinement.status}. {detail.refinement.message}</p>
+      {meeting.recordingStatus === 'completed' && ['pending', 'running', 'failed'].includes(detail.refinement.status) && <>
+        {detail.refinement.status === 'failed' && <button disabled={busy}
+          onClick={() => void command({ type: 'refinement', action: 'retry', id: meeting.id })}>Retry refinement</button>}
+        <button disabled={busy} onClick={() => void command({ type: 'refinement', action: 'use-live', id: meeting.id })}>
+          {detail.refinement.status === 'running' ? 'Cancel refinement and use live transcript' : 'Use live transcript for notes'}
+        </button>
+      </>}
+    </div>}
     <div className="detail-tabs" role="tablist" aria-label="Saved meeting details">
       {['Overview', 'Transcript', 'Decisions', 'Actions'].map(name =>
             <button key={name} role="tab" aria-selected={tab === name} tabIndex={tab === name ? 0 : -1} onClick={() => setTab(name)}
@@ -52,7 +62,7 @@ export function MeetingDetailView({ detail, command, busy, target }: {
         <h3>Summary</h3><p id={'passage-'+meeting.id} className={'notes-text '+(target?.category==='Summary'?'search-match':'')}>{detail.insights?.summary || (meeting.notesStatus === 'completed' ? 'No summary evidence was found.' : 'Notes are not available yet.')}</p>
         <button disabled={busy || meeting.recordingStatus !== 'completed' || meeting.notesStatus === 'processing'}
           onClick={() => void command({ type: 'notes', id: meeting.id })}>
-          {meeting.notesStatus === 'processing' ? 'Generating notes…' : detail.insights ? 'Regenerate notes' : 'Generate notes'}
+          {meeting.notesStatus === 'processing' ? detail.refinement?.status === 'running' ? 'Refining transcript…' : 'Generating notes…' : detail.insights ? 'Regenerate notes' : 'Generate notes'}
         </button>
         <h3>Speaker names</h3>
         {(['mic', 'system'] as const).map(source => <form key={source} className="meeting-edit" onSubmit={event => {

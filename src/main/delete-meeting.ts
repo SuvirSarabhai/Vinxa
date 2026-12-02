@@ -23,7 +23,7 @@ export async function deleteMeeting(store:MeetingStore,id:string,erase=eraseFile
  const paths=await managedFiles(store.userData,id,[meeting.microphoneAudioPath,meeting.systemAudioPath])
  store.db.transaction(()=>{
   store.db.prepare("INSERT INTO deletion_jobs VALUES (?,'files',NULL) ON CONFLICT(meetingId) DO UPDATE SET error=NULL").run(id)
-  for(const table of ['bookmarks','crm_deliveries','transcript_segments','meeting_notes','decisions','action_items','notes_queue'])store.db.prepare('DELETE FROM '+table+' WHERE meetingId=?').run(id)
+  for(const table of ['bookmarks','crm_deliveries','meeting_refinements','transcript_segments','meeting_notes','decisions','action_items','notes_queue'])store.db.prepare('DELETE FROM '+table+' WHERE meetingId=?').run(id)
   store.notesStatus(id,'failed','Deletion in progress. If interrupted, use Delete meeting again to finish.')
  })()
  try{

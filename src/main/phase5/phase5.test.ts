@@ -118,7 +118,7 @@ describe('Phase 5 persistence and privacy boundaries', () => {
   })
   it('validates speech settings and rejects English-only models for Hindi', () => {
     const { folder } = fixture()
-    expect(() => saveSpeechTuning(folder, { model: 'base.en', language: 'hi', vadThreshold: 0.5, vadRelease: 0.35 })).toThrow('multilingual')
+    expect(() => saveSpeechTuning(folder, { twoStage: false, model: 'base.en', language: 'hi', vadThreshold: 0.5, vadRelease: 0.35 })).toThrow('multilingual')
     expect(() => saveSpeechTuning(folder, { model: 'small', language: 'hi', vadThreshold: 0.2, vadRelease: 0.7 })).toThrow()
     saveSpeechTuning(folder, { model: 'small', language: 'hi', vadThreshold: 0.55, vadRelease: 0.3 })
     expect(speechTuning(folder)).toMatchObject({ model: 'small', language: 'hi', vadThreshold: 0.55 })
@@ -128,6 +128,6 @@ describe('Phase 5 persistence and privacy boundaries', () => {
     expect(speechTuning(folder)).toMatchObject({ model: 'base', language: 'auto' })
     saveSpeechTuning(folder, { model: 'base', language: 'hinglish', vadThreshold: 0.5, vadRelease: 0.35 })
     expect(speechTuning(folder)).toMatchObject({ model: 'base', language: 'hinglish' })
-    expect(() => saveSpeechTuning(folder, { model: 'base.en', language: 'auto', vadThreshold: 0.5, vadRelease: 0.35 })).toThrow('multilingual')
+    expect(() => saveSpeechTuning(folder, { twoStage: false, model: 'base.en', language: 'auto', vadThreshold: 0.5, vadRelease: 0.35 })).toThrow('multilingual')
   })
 })

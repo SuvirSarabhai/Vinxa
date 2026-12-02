@@ -8,7 +8,8 @@ import type { RecordingConfig } from '../shared/contracts'
 type Spool = AudioSpooler & { paths: { microphoneAudioPath: string | null; systemAudioPath: string | null } }
 interface PersistedSession { id: string; spool?: Spool; events: BackendEvents; failure?: string; endedAt?: number }
 export function withMeetingPersistence(backend: RecordingBackend, store: MeetingStore, notes: Pick<MeetingNotesService, 'generate'>,
-  changed: () => void, makeSpool: (directory: string, id: string, config: RecordingConfig) => Promise<Spool> = MeetingAudioSpool.create): RecordingBackend {
+  changed: () => void, makeSpool: (directory: string, id: string, config: RecordingConfig) => Promise<Spool> = MeetingAudioSpool.create,
+  onCreated?: (id: string) => void): RecordingBackend {
   if (backend.mode === 'demo') return backend
   let current: PersistedSession | undefined
   let stopping: Promise<void> | undefined
@@ -33,7 +34,9 @@ export function withMeetingPersistence(backend: RecordingBackend, store: Meeting
       // Recording completion depends on durable audio/text, not LLM speed.
       // MeetingNotesService owns and drains its background jobs on shutdown.
       store.recording(session.id, 'completed', session.endedAt)
-      session.events.notice('Recording and transcript saved. Notes are generating in the background; transcript export is available.')
+      session.events.notice(store.db.prepare('SELECT 1 FROM meeting_refinements WHERE meetingId=?').get(session.id)
+        ? 'Live transcript saved. Small refinement and notes are queued. Open Library to follow progress; live transcript export is available.'
+        : 'Recording and transcript saved. Notes are generating in the background; transcript export is available.')
       changed()
       void notes.generate(session.id).catch(() => {
         store.notesStatus(session.id, 'failed', 'Notes could not be saved. The recording and transcript remain available; retry notes.')
@@ -57,6 +60,7 @@ export function withMeetingPersistence(backend: RecordingBackend, store: Meeting
         events.failure(message)
       }
       try {
+        onCreated?.(id)
         session.spool = await makeSpool(store.userData, id, config)
         store.audio(id, session.spool.paths)
         await backend.start(config, id, {
