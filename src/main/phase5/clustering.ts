@@ -34,6 +34,9 @@ export function speakerAssignments(segments: TranscriptSegment[], turns: z.infer
 }
 export async function clusterMeeting(store: MeetingStore, id: string, signal?: AbortSignal): Promise<number> {
   assertMeetingIdle(store, id)
+  if (store.db.prepare("SELECT 1 FROM meetings WHERE recordingStatus IN ('recording','paused','stopping','processing')").get()) {
+    throw new Error('Stop the active recording before clustering speakers so it does not slow live transcription.')
+  }
   const meeting = store.meeting(id), wav = meeting.systemAudioPath
   if (!wav) throw new Error('This meeting has no system audio. Microphone audio is not remotely clustered.')
   const files = await managedFiles(store.userData, id, [wav])

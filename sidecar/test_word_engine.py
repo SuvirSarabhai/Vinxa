@@ -26,7 +26,7 @@ def test_word_inference_model_reuse_quality_filters_and_warmup(tmp_path, monkeyp
     assert backend.transcribe.call_args.kwargs["word_timestamps"] is True
 
 
-def test_streaming_retains_original_encoder_context_and_sanitizes_errors(tmp_path):
+def test_streaming_restores_encoder_method_and_sanitizes_errors(tmp_path):
     engine = SpeechEngine(cache_dir=tmp_path / "cache")
     model = Mock()
     original = model.encode
@@ -40,6 +40,44 @@ def test_streaming_retains_original_encoder_context_and_sanitizes_errors(tmp_pat
     with pytest.raises(SpeechEngineError, match="Local word inference failed"):
         engine.transcribe_samples(np.zeros(16000))
     assert model.encode is original
+
+
+def test_live_progress_reaches_caller_before_generator_finishes_and_keeps_filters(tmp_path):
+    engine = SpeechEngine(cache_dir=tmp_path / 'cache')
+    model = Mock()
+    engine._model = model
+    progress = []
+    def segment(text, start, end, **extra):
+        return SimpleNamespace(text=text, words=[SimpleNamespace(word=text, start=start, end=end)], **extra)
+    def segments():
+        yield segment('first', 0.1, 0.3)
+        assert len(progress) == 1 and progress[0].words[0].text == 'first'
+        yield segment('filtered', 0.3, 0.4, avg_logprob=-2)
+        assert len(progress) == 1
+        yield segment('second', 0.4, 0.6)
+    model.transcribe.return_value = (segments(), SimpleNamespace())
+    result = engine.transcribe_samples(np.ones(16000, np.float32) * 0.1, on_progress=progress.append)
+    assert len(progress) == 2
+    assert [word.text for word in progress[0].words] == ['first']
+    assert [word.text for word in progress[1].words] == ['first', 'second']
+    assert result.words == progress[1].words and result.segments_filtered == 1
+    assert progress[0].completed_monotonic_seconds <= result.completed_monotonic_seconds
+
+
+@pytest.mark.parametrize("name", ["base", "small"])
+@pytest.mark.parametrize("language,detect", [(None, True), ("en", False), ("hi", False)])
+def test_multilingual_transcribes_without_translation_and_detects_only_in_auto(tmp_path, name, language, detect):
+    engine = SpeechEngine(model=name, cache_dir=tmp_path / "cache")
+    model = Mock()
+    model.transcribe.return_value = (iter([]), SimpleNamespace())
+    engine._model = model
+    engine.transcribe_samples(np.ones(16000, dtype=np.float32) * 0.1, language=language)
+    options = model.transcribe.call_args.kwargs
+    # The initial auto-detection pass is bypassed, but segment detection remains
+    # enabled and replaces the seed before generating words (upstream contract).
+    assert options["language"] == ("en" if language is None else language)
+    assert options["task"] == "transcribe"
+    assert options["multilingual"] is detect
 
 
 @pytest.mark.parametrize("audio", [np.empty(0), np.ones((2, 100)), np.array([np.nan]), np.array([2.0])])
@@ -59,3 +97,27 @@ def test_live_right_edge_rounding_retains_observed_word_but_rejects_far_future(t
     result = engine.transcribe_samples(np.ones(9600, dtype=np.float32) * 0.1, offset=32000)
     assert [(word.text, word.start, word.end) for word in result.words] == [(" edge", 38400, 41600)]
     assert result.words_outside_window == 1
+
+
+def test_optional_vocabulary_reaches_decoder_without_rewriting_output_and_not_silence(tmp_path, monkeypatch):
+    monkeypatch.setenv('VINXA_SPEECH_HOTWORDS', 'Navya, Devansh, Aniket')
+    engine = SpeechEngine(model='small', cache_dir=tmp_path / 'cache')
+    model = Mock()
+    # Hints are not text replacements or guaranteed insertions.
+    word = SimpleNamespace(word=' actual', start=0.1, end=0.2)
+    model.transcribe.side_effect = lambda *a, **kw: (iter([SimpleNamespace(text='actual', words=[word])]), SimpleNamespace())
+    engine._model = model
+    result = engine.transcribe_samples(np.ones(16000, dtype=np.float32) * 0.1, language='en-hi')
+    assert model.transcribe.call_args.kwargs['hotwords'] == 'Navya, Devansh, Aniket'
+    assert [word.text for word in result.words] == [' actual']
+    assert model.transcribe.call_args.kwargs['task'] == 'transcribe'
+    engine.warmup(language='en-hi')
+    assert 'hotwords' not in model.transcribe.call_args.kwargs
+    # An explicit empty setting disables inherited hints.
+    assert SpeechEngine(cache_dir=tmp_path / 'cache', hotwords='').hotwords is None
+
+
+@pytest.mark.parametrize('hints', ['x' * 201, 'name\x00name', 12])
+def test_vocabulary_hints_are_bounded_without_echoing_names(tmp_path, hints):
+    with pytest.raises(ValueError, match='at most 200 characters'):
+        SpeechEngine(cache_dir=tmp_path / 'cache', hotwords=hints)

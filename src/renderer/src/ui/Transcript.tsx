@@ -1,9 +1,9 @@
-import { useEffect, useRef } from 'react'
+import { memo, useEffect, useRef } from 'react'
 import type { Phase2Snapshot } from '../../../shared/phase2'
 import { Icon } from './Icon'
 import { timestamp } from './session'
 
-export function Transcript({ snapshot }: { snapshot: Phase2Snapshot }) {
+function TranscriptView({ snapshot }: { snapshot: Phase2Snapshot }) {
   const container = useRef<HTMLDivElement>(null)
   const end = useRef<HTMLDivElement>(null)
   const following = useRef(true)
@@ -92,3 +92,15 @@ export function Transcript({ snapshot }: { snapshot: Phase2Snapshot }) {
     </div>
   )
 }
+
+// Audio meters/status publish frequently; unchanged transcript rows should not
+// be rebuilt and reconciled on every level update in long recordings.
+export const Transcript = memo(TranscriptView, ({ snapshot: previous }, { snapshot: next }) =>
+  previous.state === next.state && previous.mode === next.mode &&
+  previous.segments.length === next.segments.length && previous.pauses.length === next.pauses.length &&
+  previous.segments.every((segment, index) => {
+    const other = next.segments[index]
+    return segment.id === other.id && segment.text === other.text && segment.isFinal === other.isFinal &&
+      segment.source === other.source && segment.startMs === other.startMs && segment.endMs === other.endMs
+  }) && previous.pauses.every((pause, index) => pause.startMs === next.pauses[index].startMs && pause.endMs === next.pauses[index].endMs)
+)

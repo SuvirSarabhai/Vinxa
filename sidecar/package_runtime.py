@@ -8,7 +8,7 @@ import sys
 import uuid
 
 
-MODELS = ("base.en", "small", "tiny.en")
+MODELS = ("base.en", "base", "small", "tiny.en")
 MODEL_FILES = ("model.bin", "config.json", "tokenizer.json", "preprocessor_config.json",
                "vocabulary.json", "vocabulary.txt", "LICENSE", "README.md")
 

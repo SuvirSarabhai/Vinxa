@@ -3,7 +3,8 @@ import { z } from 'zod'
 export const phase5Channel = 'phase5:request'
 export const bookmarkSchema = z.object({ id: z.string().uuid(), meetingId: z.string().uuid(), atMs: z.number().int().nonnegative(), note: z.string().max(240) })
 export const speechTuningSchema = z.object({
-  language: z.enum(['en', 'hi']), model: z.enum(['tiny.en', 'base.en', 'small']),
+  language: z.enum(['hinglish', 'auto', 'en', 'hi']), model: z.enum(['tiny.en', 'base.en', 'base', 'small']),
+  hotwords: z.string().max(200).refine(value => !value.includes('\0'), 'Hotwords cannot contain null characters').default(''),
   vadThreshold: z.number().min(0.1).max(0.95), vadRelease: z.number().min(0.05).max(0.9)
 }).strict().refine(v => v.vadRelease <= v.vadThreshold, 'VAD release must not exceed onset')
 export const phase5RequestSchema = z.discriminatedUnion('type', [
@@ -27,7 +28,13 @@ export const phase5ResultSchema = z.object({
   bookmarks: z.array(bookmarkSchema).optional(), passages: z.array(passageSchema).optional(),
   detecting: z.boolean().optional(), encryption: z.string().optional(),
   crm: z.array(z.object({ recordId: z.string(), endpoint: z.string(), status: z.string(), sentAt: z.number().nullable() })).optional(),
-  speech: speechTuningSchema.optional()
+  speech: speechTuningSchema.optional(),
+  speechRuntime: z.object({
+    model: z.string(), language: z.string(), hotwords: z.string(), ready: z.boolean(),
+    cpuThreads: z.string(), beamSize: z.string(), intervalSeconds: z.string(), windowSeconds: z.string(),
+    encoderContextSeconds: z.string().optional(),
+    vadThreshold: z.string(), vadRelease: z.string()
+  }).optional()
 })
 export type Phase5Result = z.infer<typeof phase5ResultSchema>
 export interface Phase5Api {

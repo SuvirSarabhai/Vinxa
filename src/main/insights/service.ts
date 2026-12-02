@@ -8,15 +8,17 @@ import { ProviderUnavailable } from './http'
 import { InvalidProviderResponse } from './http'
 import { ZodError } from 'zod'
 
-export async function generateNotes(provider: NotesProvider, transcript: TranscriptSegment[], chunkCharacters: number): Promise<NotesGenerationResult> {
+export async function generateNotes(provider: NotesProvider, transcript: TranscriptSegment[], chunkCharacters: number, signal?: AbortSignal): Promise<NotesGenerationResult> {
   const metrics: NotesGenerationResult['metrics'] = []
   try {
+    signal?.throwIfAborted()
     // Short references keep prompts small even when stored segment IDs are UUIDs.
     const segments = new Map(transcript.map((segment, index) => [String(index + 1), segment]))
     const chunks = transcriptChunks(Array.from(segments, ([id, segment]) => ({ ...segment, id })), chunkCharacters)
     if (!chunks.length) return { status: 'completed', insights: { summary: '', decisions: [], actionItems: [] },
       message: 'The transcript is empty.', metrics }
-    const availability = await provider.available()
+    const availability = await provider.available(signal)
+    signal?.throwIfAborted()
     if (!availability.available) return { status: 'pending', message: availability.message ?? 'Notes provider unavailable.', metrics }
     function sourceIds(notes: CitedNotes): string[] {
       return [notes.summarySourceId, ...notes.decisions.map(item => item.sourceId), ...notes.actionItems.map(item => item.sourceId)]
@@ -29,12 +31,14 @@ export async function generateNotes(provider: NotesProvider, transcript: Transcr
         '\nCopy reference strings exactly from this list. For a nonempty summary select one representative supporting reference. Do not output null for a nonempty summary.'
       let validationError = ''
       for (let attempt = 0; attempt < 2; attempt++) {
+        signal?.throwIfAborted()
         const started = performance.now()
         let responded = false
         try {
-          const response = await provider.generate({ allowedSourceIds,
+          const response = await provider.generate({ allowedSourceIds, signal,
             prompt: prompt + referenceInstructions + (validationError ? '\nCorrect this validation error and return the complete JSON again: ' + validationError : '') })
           responded = true
+          signal?.throwIfAborted()
           metrics.push({ phase, ...response.metrics, retries: attempt })
           const parsed: unknown = JSON.parse(response.content)
           if (parsed && typeof parsed === 'object' && 'summary' in parsed &&
@@ -122,7 +126,7 @@ export async function generateNotes(provider: NotesProvider, transcript: Transcr
       insights: { summary: insights.summary, decisions: insights.decisions.map(({ sourceId, ...item }) => item),
         actionItems: insights.actionItems.map(({ sourceId, ...item }) => item) } }
   } catch (error) {
-    return { status: error instanceof ProviderUnavailable ? 'pending' : 'failed',
-      message: error instanceof Error ? error.message : 'Notes generation failed.', metrics }
+    return { status: signal?.aborted || error instanceof ProviderUnavailable ? 'pending' : 'failed',
+      message: signal?.aborted ? 'Notes paused for recording; queued for retry.' : error instanceof Error ? error.message : 'Notes generation failed.', metrics }
   }
 }

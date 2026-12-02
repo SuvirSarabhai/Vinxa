@@ -152,6 +152,9 @@ if (!hasLock) {
     catch (error) { dialog.showErrorBox('Vinxa encryption was not completed', error instanceof Error ? error.message : 'Profile encryption failed.') }
     try { applySpeechTuning(app.getPath('userData')) }
     catch { dialog.showErrorBox('Saved speech configuration is invalid', 'Startup defaults will be used. Open Tools in the sidebar and save a valid speech configuration.') }
+    // Raw pending inference snapshots stay with their managed meeting files,
+    // including deletion/EFS coverage; never put private queue audio in Git.
+    process.env.VINXA_INFERENCE_SPOOL_ROOT = join(app.getPath('userData'), 'meetings')
     networkGuard.install(session.defaultSession)
     app.on('session-created',created=>networkGuard.install(created))
     createTray()

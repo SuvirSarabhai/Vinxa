@@ -46,6 +46,7 @@ class SidecarServer:
         self.session_id, self.generation = session_id, generation
         self.auth_timeout, self.admission_seconds, self.clock = auth_timeout, admission_seconds, clock
         self.diagnostics = Diagnostics()
+        self._diagnostics_attempted = False
         self.session = None
         self._owner = None
         self._consumed = False
@@ -109,6 +110,20 @@ class SidecarServer:
             else:
                 await self.pipeline.close()
 
+    async def _save_diagnostics(self, socket):
+        if self._diagnostics_attempted:
+            return
+        self._diagnostics_attempted = True
+        try:
+            self.diagnostics.save()
+        except Exception:
+            # Diagnostic failures must not prevent recording shutdown, and
+            # must not expose filesystem paths or private exception details.
+            try:
+                await self._error(socket, 'DIAGNOSTICS_FAILED', 'Numeric diagnostics could not be saved', True, True)
+            except ConnectionClosed:
+                pass
+
     def _make_pipeline(self, config, emit):
         if self.retained_engine is None:
             return self.pipeline_factory(config, emit)
@@ -140,7 +155,7 @@ class SidecarServer:
                 raise ProtocolError("AUTH_FAILED", "Session authentication failed")
             if (config["sessionId"], config["generation"]) != (self.session_id, self.generation):
                 raise ProtocolError("AUTH_FAILED", "Session authentication failed")
-            if config["model"] not in ("base.en", "small", "tiny.en"):
+            if config["model"] not in ("base.en", "base", "small", "tiny.en"):
                 raise ProtocolError("UNSUPPORTED_MODEL", "Requested model is not supported")
             # No awaits between ownership checks and claim: concurrent clients cannot both win.
             self._consumed, self._owner, owns = True, socket, True
@@ -244,6 +259,9 @@ class SidecarServer:
                 if control["type"] == "stop":
                     await self._close_pipeline(flush=True)
                     self.session.close()
+                    # The desktop may reap the process immediately after this
+                    # acknowledgement. Finish diagnostic persistence first.
+                    await self._save_diagnostics(socket)
                     await socket.send(encode_event(self.session.status_event(control["requestId"])))
                     await socket.close(1000, "Session stopped")
                     return
@@ -296,8 +314,10 @@ class SidecarServer:
                 try:
                     await self._close_pipeline()
                 finally:
-                    self.diagnostics.save()
-                    self.finished.set()
+                    try:
+                        await self._save_diagnostics(socket)
+                    finally:
+                        self.finished.set()
 
 
 async def run_from_environment():

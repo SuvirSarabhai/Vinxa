@@ -3,6 +3,7 @@ import { SessionController } from './session-controller'
 import { RecordingSpeechBridge } from './recording-speech-bridge'
 import type { SpeechServiceEvent } from './speech-service'
 import type { RecordingOwner } from './recording-speech-bridge'
+import type { BackendEvents } from '../shared/phase2'
 import { createSpeechBackend } from './speech-backend'
 
 const fake = vi.hoisted(() => ({ service: null as any, captures: [] as any[] }))
@@ -10,9 +11,9 @@ vi.mock('./speech-service', () => ({ getAppSpeech: () => fake.service }))
 vi.mock('./audio/recording-capture', () => ({ RecordingCapture: class {
   finalPadding = { mic: 7 }
   constructor(readonly frame: any, readonly level: any, readonly failure: any) { fake.captures.push(this) }
-  start = vi.fn(async () => { this.frame('mic', new Uint8Array(3200), { startSample: 0 }); this.level('mic', 0.5) })
-  stop = vi.fn(async () => { this.frame('mic', new Uint8Array(3200), { startSample: 1600 }) })
-  resume = vi.fn(async () => { this.frame('mic', new Uint8Array(3200), { startSample: 32000 }) })
+  start = vi.fn(async () => { await this.frame('mic', new Uint8Array(3200), { startSample: 0 }); this.level('mic', 0.5) })
+  stop = vi.fn(async () => { await this.frame('mic', new Uint8Array(3200), { startSample: 1600 }) })
+  resume = vi.fn(async () => { await this.frame('mic', new Uint8Array(3200), { startSample: 32000 }) })
   abort = vi.fn().mockResolvedValue(undefined)
 } }))
 
@@ -36,6 +37,38 @@ function setup() {
 beforeEach(() => { fake.captures = [] })
 
 describe('speech backend with the real session controller and recording bridge', () => {
+  it.each([false, true])('delivers PCM before disk completion but retains write failure/backpressure (reject=%s)', async (rejectWrite) => {
+    const test = setup()
+    let resolveWrite!: () => void
+    let failWrite!: (error: Error) => void
+    const saved = new Promise<void>((resolve, reject) => { resolveWrite = resolve; failWrite = reject })
+    const events: BackendEvents = { transcript: vi.fn(), levels: vi.fn(), notice: vi.fn(), failure: vi.fn(),
+      audioFrame: vi.fn(() => saved) }
+    test.backend.bindOwner?.({ getState: () => 'recording', hasConsent: () => true })
+    let settled = false
+    const starting = test.backend.start(config, 'recording', events).then(
+      () => { settled = true; return null },
+      error => { settled = true; return error as Error }
+    )
+    try {
+      await vi.waitFor(() => expect(test.manager.sendFrame).toHaveBeenCalledOnce())
+      expect(events.audioFrame).toHaveBeenCalledOnce()
+      expect(settled).toBe(false)
+      if (rejectWrite) failWrite(new Error('Disk full'))
+      else resolveWrite()
+      const result = await starting
+      if (rejectWrite) {
+        expect(result?.message).toBe('Disk full')
+        expect(fake.captures[0].abort).toHaveBeenCalled()
+      } else expect(result).toBeNull()
+    } finally {
+      resolveWrite()
+      await starting
+      await test.backend.stop()
+      test.backend.dispose?.()
+    }
+  })
+
   it('opens capture only after consent and retains final publication while Stop drains trailing audio', async () => {
     const test = setup()
     expect(fake.captures).toHaveLength(0)

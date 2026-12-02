@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, open, link, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { AudioSourceName } from '../shared/contracts'
@@ -25,7 +25,17 @@ export class SpeechDiagnostics {
     await mkdir(this.directory, { recursive: true })
     const data = JSON.stringify({ clock: 'Electron main monotonic milliseconds', counters: this.counts,
       events: this.rows, omittedDiagnosticRows: this.omitted })
-    await writeFile(join(this.directory, `electron-${randomUUID()}.json`), data, { flag: 'wx' })
+    const destination = join(this.directory, `electron-${randomUUID()}.json`)
+    const temporary = destination + '.tmp'
+    const output = await open(temporary, 'wx')
+    try {
+      try { await output.writeFile(data); await output.sync() }
+      finally { await output.close() }
+      // Publish only complete files, without overwriting another report.
+      await link(temporary, destination)
+    } finally {
+      await unlink(temporary).catch(() => undefined)
+    }
   }
 }
 

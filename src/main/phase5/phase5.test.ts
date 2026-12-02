@@ -7,7 +7,9 @@ import { MeetingStore } from '../db/repository'
 import { addBookmark, askMeetings, bookmarks } from './data'
 import { mockCrmEndpoint, sendMockCrm } from './crm'
 import { callCandidates } from './detection'
-import { speakerAssignments } from './clustering'
+import { clusterMeeting, speakerAssignments } from './clustering'
+import { MeetingNotesService } from '../insights/meeting-notes'
+import { NotesSettingsStore } from '../insights/settings'
 import { saveSpeechTuning, speechTuning } from './speech'
 import { meetingMarkdown } from '../export/markdown'
 import { searchMeetings } from '../db/search'
@@ -30,6 +32,18 @@ afterEach(() => {
 })
 
 describe('Phase 5 persistence and privacy boundaries', () => {
+  it('blocks notes and clustering for older meetings while a recording is active', async () => {
+    const { store, id } = fixture()
+    store.recording(id, 'completed', 2500)
+    store.create(randomUUID(), { title: 'Live call', microphoneEnabled: true, systemAudioEnabled: false, microphoneDeviceId: null }, 3000)
+    const generate = vi.fn()
+    const settings = new NotesSettingsStore(store, { isEncryptionAvailable: () => false, encryptString: () => Buffer.alloc(0), decryptString: () => '' })
+    const notes = new MeetingNotesService(store, settings, () => undefined, () => ({ name: 'mock', model: 'mock', available: vi.fn(), generate }))
+    await expect(notes.generate(id)).rejects.toThrow('Stop the active recording')
+    expect(generate).not.toHaveBeenCalled()
+    expect(store.meeting(id).notesStatus).toBe('pending')
+    await expect(clusterMeeting(store, id)).rejects.toThrow('Stop the active recording')
+  })
   it('persists bookmarks across restart, exports them, and rejects marks while paused', () => {
     const { store, id, folder } = fixture()
     addBookmark(store, id, 250)
@@ -108,5 +122,12 @@ describe('Phase 5 persistence and privacy boundaries', () => {
     expect(() => saveSpeechTuning(folder, { model: 'small', language: 'hi', vadThreshold: 0.2, vadRelease: 0.7 })).toThrow()
     saveSpeechTuning(folder, { model: 'small', language: 'hi', vadThreshold: 0.55, vadRelease: 0.3 })
     expect(speechTuning(folder)).toMatchObject({ model: 'small', language: 'hi', vadThreshold: 0.55 })
+    saveSpeechTuning(folder, { model: 'small', language: 'auto', vadThreshold: 0.5, vadRelease: 0.35 })
+    expect(speechTuning(folder).language).toBe('auto')
+    saveSpeechTuning(folder, { model: 'base', language: 'auto', vadThreshold: 0.5, vadRelease: 0.35 })
+    expect(speechTuning(folder)).toMatchObject({ model: 'base', language: 'auto' })
+    saveSpeechTuning(folder, { model: 'base', language: 'hinglish', vadThreshold: 0.5, vadRelease: 0.35 })
+    expect(speechTuning(folder)).toMatchObject({ model: 'base', language: 'hinglish' })
+    expect(() => saveSpeechTuning(folder, { model: 'base.en', language: 'auto', vadThreshold: 0.5, vadRelease: 0.35 })).toThrow('multilingual')
   })
 })

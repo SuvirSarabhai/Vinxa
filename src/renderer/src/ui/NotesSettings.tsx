@@ -33,7 +33,7 @@ export function NotesSettings() {
       <label className="field">Speech model size<select value={settings.speechModel} disabled={!loaded || busy}
         onChange={event => setSettings({ ...settings, speechModel: notesSettingsSchema.shape.speechModel.parse(event.target.value) })}>
         <option value="default">Startup default</option><option value="tiny.en">Tiny English</option>
-        <option value="base.en">Base English</option><option value="small">Small multilingual</option>
+        <option value="base.en">Base English</option><option value="base">Base multilingual (lighter)</option><option value="small">Small multilingual</option>
       </select></label>
       <p className="field-help">Select an installed speech model. Save, then quit Vinxa from the tray and reopen it to apply.</p>
       <label className="field">Notes provider<select aria-label="Notes provider" value={settings.provider} disabled={!loaded || busy}

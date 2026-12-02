@@ -28,3 +28,14 @@ def test_trace_preserves_existing_files(tmp_path):
     with pytest.raises(FileExistsError):
         Diagnostics(path).save()
     assert path.read_text() == "existing"
+    assert sorted(item.name for item in tmp_path.iterdir()) == ['trace.json']
+
+
+def test_serialization_failure_never_publishes_partial_json(tmp_path):
+    path = tmp_path / 'trace.json'
+    diagnostic = Diagnostics(path)
+    diagnostic.sample_accounting = {'invalid': float('nan')}
+    with pytest.raises(ValueError):
+        diagnostic.save()
+    assert not path.exists()
+    assert not list(tmp_path.iterdir())
