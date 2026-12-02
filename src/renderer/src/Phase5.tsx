@@ -15,7 +15,7 @@ export function Phase5Tools({ embedded = false, demo = false }: { embedded?: boo
   const [question, setQuestion] = useState('')
   const [endpoint, setEndpoint] = useState('http://127.0.0.1:4319/vinxa/decisions')
   const [recordId, setRecordId] = useState('demo-client')
-  const [speech, setSpeech] = useState({ language: 'en' as 'en'|'hi', model: 'base.en' as 'tiny.en'|'base.en'|'small', vadThreshold: 0.5, vadRelease: 0.35 })
+  const [speech, setSpeech] = useState({ language: 'en' as 'hinglish'|'auto'|'en'|'hi', model: 'base.en' as 'tiny.en'|'base.en'|'base'|'small', hotwords: '', vadThreshold: 0.5, vadRelease: 0.35 })
   async function refresh() {
     const value = await window.vinxaPhase5.request({ type: 'overview' })
     setOverview(value)
@@ -89,11 +89,20 @@ export function Phase5Tools({ embedded = false, demo = false }: { embedded?: boo
         <p>EFS requires a supported Windows edition and NTFS volume. Back up your encryption certificate with cipher /x. Exports are outside the profile’s protection.</p>
         <button onClick={() => void run({ type: 'encryption' })}>Enable EFS on next launch</button>
       </section>
-      <section className="panel"><h2>Speech configuration</h2><p>Applies after quitting and reopening. Multilingual Hindi/English requires the small model; install models before selecting them.</p>
+      <section className="panel"><h2>Speech configuration</h2><p>Applies after quitting and reopening. For English/Hindi speech, choose Hinglish with multilingual base (lighter) or small (heavier). Hinglish limits language detection to English and Hindi, excluding Urdu; Auto considers all supported languages. Recognition and script can still be imperfect. Battery power can reduce CPU throughput.</p>
+        {overview?.speechRuntime && <details><summary>Active speech settings</summary>
+          <p>{overview.speechRuntime.model} · {overview.speechRuntime.language} · {overview.speechRuntime.ready ? 'Ready' : 'Not ready'}</p>
+          <p>Hotwords: {overview.speechRuntime.hotwords || 'None'}</p>
+          {overview.speechRuntime.encoderContextSeconds && <p>Live encoder context: {overview.speechRuntime.encoderContextSeconds}s minimum; expands to retain all audio.</p>}
+          <p>CPU threads: {overview.speechRuntime.cpuThreads} · Beam size: {overview.speechRuntime.beamSize} · Update interval: {overview.speechRuntime.intervalSeconds}s · Window: {overview.speechRuntime.windowSeconds}s · VAD: {overview.speechRuntime.vadThreshold}/{overview.speechRuntime.vadRelease}</p>
+          <p>These are the current engine settings. Saving changes below applies after Quit and restart. PowerShell overrides can differ from saved settings.</p>
+        </details>}
         <form onSubmit={e => submit(e, { type: 'speech', value: speech })}>
           <label>Model<select value={speech.model} onChange={e => setSpeech({ ...speech, model: e.target.value as typeof speech.model })}>
-            <option>tiny.en</option><option>base.en</option><option>small</option></select></label>
-          <label>Language<select value={speech.language} onChange={e => setSpeech({ ...speech, language: e.target.value as 'en'|'hi' })}><option value="en">English</option><option value="hi">Hindi / Hindi-English</option></select></label>
+            <option>tiny.en</option><option>base.en</option><option value="base">base (multilingual, lighter)</option><option>small</option></select></label>
+          <label>Language<select value={speech.language} onChange={e => setSpeech({ ...speech, language: e.target.value as 'hinglish'|'auto'|'en'|'hi' })}><option value="hinglish">Hinglish (English + Hindi only)</option><option value="auto">Auto (all supported languages)</option><option value="en">English (fixed)</option><option value="hi">Hindi (fixed)</option></select></label>
+          <label>Hotwords<input type="text" maxLength={200} value={speech.hotwords} placeholder="Navya, Devansh, Aniket" onChange={e => setSpeech({ ...speech, hotwords: e.target.value })} /></label>
+          <p>Optional names or terms, up to 200 characters. Hints can help spelling but do not guarantee recognition or lower delay.</p>
           <label>VAD onset<input type="number" min="0.1" max="0.95" step="0.05" value={speech.vadThreshold} onChange={e => setSpeech({ ...speech, vadThreshold: Number(e.target.value) })} /></label>
           <label>VAD release<input type="number" min="0.05" max="0.9" step="0.05" value={speech.vadRelease} onChange={e => setSpeech({ ...speech, vadRelease: Number(e.target.value) })} /></label>
           <button>Save speech configuration</button>

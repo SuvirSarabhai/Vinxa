@@ -65,6 +65,39 @@ def test_bind_config_health_stop_and_cleanup():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize('save_fails', [False, True])
+def test_stop_saves_diagnostics_before_ack_and_finishes_even_on_save_failure(tmp_path, save_fails):
+    async def run():
+        token = secrets.token_hex(32)
+        async with transport_server(token, str(uuid.uuid4()), 0) as server:
+            path = tmp_path / 'trace.json'
+            server.diagnostics.path = path
+            original = server.diagnostics.save
+            attempts = []
+            def save():
+                attempts.append(True)
+                if save_fails:
+                    raise OSError('private-path-marker')
+                original()
+            server.diagnostics.save = save
+            socket = await authenticated(server, token)
+            stop = control(server, 'stop')
+            await socket.send(json.dumps(stop))
+            event = await receive(socket)
+            if save_fails:
+                assert event['code'] == 'DIAGNOSTICS_FAILED' and event['recoverable']
+                assert 'private-path-marker' not in json.dumps(event)
+                event = await receive(socket)
+            assert event['requestId'] == stop['requestId'] and event['status'] == 'stopped'
+            assert attempts == [True]
+            if not save_fails:
+                assert isinstance(json.loads(path.read_text())['events'], list)
+            await asyncio.wait_for(server.finished.wait(), 2)
+            assert attempts == [True]  # Handler cleanup must not save twice.
+            await socket.wait_closed()
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("case", ["wrong-token", "missing-token", "expired", "session", "generation", "binary", "model", "malformed"])
 def test_authentication_rejections(case):
     async def run():

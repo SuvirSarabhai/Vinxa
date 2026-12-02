@@ -10,6 +10,7 @@ vi.mock('./sidecar-manager', () => ({
   SidecarOperationError: class extends Error {},
   resolveSidecarRuntime: () => { if (fake.failRuntime) throw new Error('private-init-string'); return { command: 'test' } },
   SidecarManager: class {
+    ready = true
     prewarm = vi.fn().mockResolvedValue(undefined)
     start = vi.fn().mockResolvedValue(undefined)
     stop = vi.fn().mockResolvedValue(undefined)
@@ -23,6 +24,32 @@ vi.mock('./sidecar-manager', () => ({
 }))
 beforeEach(() => { vi.resetModules(); fake.managers.length = 0; fake.failRuntime = false; fake.handlers.clear() })
 afterEach(() => vi.unstubAllEnvs())
+
+it('shows the active startup settings independently of later environment changes', async () => {
+  vi.stubEnv('VINXA_SPEECH_HOTWORDS', 'Navya, Devansh, Aniket')
+  vi.stubEnv('VINXA_CPU_THREADS', '6')
+  const { SpeechService } = await import('./speech-service')
+  const window = { isDestroyed: () => false, webContents: { send: vi.fn(), mainFrame: {} } } as any
+  const service = new SpeechService({ command: 'test', args: [], env: { VINXA_BEAM_SIZE: '2' } }, window, 'small', 'en-hi')
+  expect(service.configuration).toMatchObject({ model: 'small', language: 'hinglish', ready: true,
+    hotwords: 'Navya, Devansh, Aniket', cpuThreads: '6', beamSize: '2', intervalSeconds: '1', windowSeconds: '6', encoderContextSeconds: '6' })
+  vi.stubEnv('VINXA_SPEECH_HOTWORDS', 'Changed after startup')
+  expect(service.configuration.hotwords).toBe('Navya, Devansh, Aniket')
+  expect(fake.managers[0].options.runtime.env).toMatchObject({
+    VINXA_SPEECH_HOTWORDS: 'Navya, Devansh, Aniket', VINXA_CPU_THREADS: '6', VINXA_BEAM_SIZE: '2',
+    VINXA_ENCODER_CONTEXT_SECONDS: '6'
+  })
+})
+
+it('warms the multilingual model with nullable language for automatic mixed speech', async () => {
+  vi.stubEnv('VINXA_SPEECH_MODEL', 'small')
+  vi.stubEnv('VINXA_SPEECH_LANGUAGE', 'auto')
+  const service = await import('./speech-service')
+  const window = { isDestroyed: () => false, webContents: { send: vi.fn(), mainFrame: {} } } as any
+  await service.initializeAppSpeech(window)
+  expect(service.getAppSpeech()?.selectedLanguage).toBeNull()
+  expect(fake.managers[0].prewarm).toHaveBeenCalledExactlyOnceWith('small', null)
+})
 
 it('initializes once and reuses the warmed manager through the normal recording bridge factory', async () => {
   const service = await import('./speech-service')

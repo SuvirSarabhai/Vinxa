@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 from time import perf_counter as monotonic
+from uuid import uuid4
 
 
 class Diagnostics:
@@ -36,9 +37,19 @@ class Diagnostics:
 
     def save(self):
         if self.path:
-            with Path(self.path).open("x", encoding="utf-8") as output:
-                json.dump({"clock": "sidecar process monotonic seconds; no cross-process offset established",
-                           "counters": dict(self.counters), "events": self.events,
-                           "sample_accounting": self.sample_accounting,
-                           "omitted_diagnostic_rows": self.omitted}, output, allow_nan=False)
-                output.write("\n")
+            path = Path(self.path)
+            temporary = path.with_name(path.name + '.' + uuid4().hex + '.tmp')
+            try:
+                with temporary.open("x", encoding="utf-8") as output:
+                    json.dump({"clock": "sidecar process monotonic seconds; no cross-process offset established",
+                               "counters": dict(self.counters), "events": self.events,
+                               "sample_accounting": self.sample_accounting,
+                               "omitted_diagnostic_rows": self.omitted}, output, allow_nan=False)
+                    output.write("\n")
+                    output.flush()
+                    os.fsync(output.fileno())
+                # Publish the fully closed file atomically without replacing an
+                # existing report. Both paths are on the same filesystem.
+                os.link(temporary, path)
+            finally:
+                temporary.unlink(missing_ok=True)

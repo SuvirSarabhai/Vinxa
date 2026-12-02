@@ -24,6 +24,7 @@ export function createSpeechBackend(window: BrowserWindow): RecordingBackend {
     message: speech ? 'Loading and warming the cached local speech model…' : 'Local speech is unavailable. Check the Python runtime and cached model, then restart Vinxa.' }
 
   const setEngine = (next: RecordingEngine): void => {
+    if (next.ready === engine.ready && next.message === engine.message) return
     engine = next
     listeners.forEach((listener) => listener({ ...engine }))
   }
@@ -46,17 +47,27 @@ export function createSpeechBackend(window: BrowserWindow): RecordingBackend {
         callbacks?.notice('Local speech restarted. Final text is retained; interrupted provisional words may be missing.')
       }
       lastGeneration = event.generation
-      if (event.metrics?.droppedSamples) callbacks?.notice(`Speech processing reported ${event.metrics.droppedSamples} dropped audio samples. Check system load and the selected model.`)
+      if (event.metrics?.droppedSamples) callbacks?.notice(`Live transcription reported ${event.metrics.droppedSamples} samples of missing coverage. The separately saved audio may still contain them. Check system load and use a lighter multilingual model if needed.`)
       if (event.status === 'error') fail('Local speech is unavailable. Capture has stopped; restart Vinxa after checking the runtime.')
     } else if (event.type === 'error') {
       if (event.code === 'DIAGNOSTICS_FAILED') callbacks?.notice(event.message)
       else if (!event.recoverable) fail(event.message)
       else { callbacks?.notice(event.message); if (event.code === 'SIDECAR_DISCONNECTED') callbacks?.discardPartials?.() }
     } else if (active && event.segment.meetingId === sessionId) {
+      const receivedAt = performance.now()
+      const timing = event.segment.timing
       speechDiagnostics.record('transcript_received', event.segment.source, 0, {
         startMs: event.segment.startMs, endMs: event.segment.endMs,
         final: event.segment.isFinal ? 1 : 0,
-        wordAgeMs: Math.max(0, performance.now() - sessionEpochMs - event.segment.endMs)
+        wordAgeMs: Math.max(0, receivedAt - sessionEpochMs - event.segment.endMs),
+        segmentStartAgeMs: Math.max(0, receivedAt - sessionEpochMs - event.segment.startMs),
+        ...(timing?.clock === 'sender-monotonic' ? {
+          inferenceMs: timing.inferenceEndMs - timing.inferenceStartMs,
+          captureEndToReceiptMs: receivedAt - timing.captureEndMs,
+          captureToInferenceMs: timing.inferenceStartMs - timing.captureEndMs,
+          inferenceToReceiptMs: receivedAt - timing.inferenceEndMs,
+          captureUncertaintyMs: timing.uncertaintyMs
+        } : {})
       })
       callbacks?.transcript({ ...event.segment, speakerId: event.segment.source === 'mic' ? 'you' : 'remote' })
     }
@@ -89,8 +100,15 @@ export function createSpeechBackend(window: BrowserWindow): RecordingBackend {
       bridge = speech.createBridge(owner, window)
       const levels: Record<AudioSourceName, number | null> = { mic: null, system: null }
       capture = new RecordingCapture(async (source, pcm, metadata) => {
-        await events.audioFrame?.(source, pcm, metadata)
-        if (!active || !bridge?.frame(id, source, pcm, metadata)) throw new Error('Speech rejected an audio frame.')
+        // Start persistence and speech together. Disk latency must not delay
+        // delivery of this packet to inference, but capture still awaits the
+        // write before acknowledging it (bounded backpressure and errors).
+        const saved = events.audioFrame?.(source, pcm, metadata)
+        try {
+          if (!active || !bridge?.frame(id, source, pcm, metadata)) throw new Error('Speech rejected an audio frame.')
+        } finally {
+          await saved
+        }
       }, (source, value) => {
         levels[source] = value
         events.levels(levels.mic, levels.system)

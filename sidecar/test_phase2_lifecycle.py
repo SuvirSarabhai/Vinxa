@@ -87,17 +87,31 @@ def test_warm_model_reused_across_fresh_sessions_and_frame_timing_survives():
     asyncio.run(run())
 
 
-def test_first_live_snapshot_is_retained_before_its_final_within_the_queue_bound():
+@pytest.mark.parametrize('preview_started', [False, True])
+def test_final_replaces_waiting_preview_but_preserves_in_flight_work(preview_started):
     async def run():
         queue = FairQueue(['mic'], 2)
         utterance = Utterance('mic', 1, 0, 0, LocalAgreement())
         live = Job(utterance, np.zeros(1600), 0, 1600, False)
         final = Job(utterance, np.zeros(3200), 0, 3200, True)
-        assert queue.put(live) and queue.put(final)
-        assert queue.depth == 2
-        assert await queue.get() is live
-        assert await queue.get() is final
-        queue.close()
+        try:
+            assert queue.put(live)
+            if preview_started:
+                # An already-dequeued preview may still complete; finalization
+                # must remain available afterward and must not mutate its PCM.
+                assert await asyncio.wait_for(queue.get(), 1) is live
+            assert queue.put(final)
+            # A waiting preview is superseded by the fuller final snapshot,
+            # avoiding a redundant encoder pass without losing final audio.
+            assert queue.depth == 1
+            assert await asyncio.wait_for(queue.get(), 1) is final
+            assert queue.depth == 0
+            assert final.utterance is live.utterance
+            assert final.start == live.start and final.end >= live.end
+            assert len(final.samples) == 3200
+            assert not live.final and len(live.samples) == 1600
+        finally:
+            queue.close()
     asyncio.run(run())
 
 

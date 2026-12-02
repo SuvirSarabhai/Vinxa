@@ -25,7 +25,7 @@ export class OpenAINotesProvider implements NotesProvider {
     if (!apiKey || !this.model) throw new ProviderUnavailable('OpenAI model or API key is missing.')
     const started = performance.now()
     const result = responseSchema.parse(await requestJson(this.fetcher, 'https://api.openai.com/v1/responses', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
+      method: 'POST', signal: request.signal, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
       body: JSON.stringify({ model: this.model, store: false, input: request.prompt,
         text: { format: { type: 'json_schema', name: 'meeting_insights', strict: true, schema: z.toJSONSchema(notesResponseSchema(false, request.allowedSourceIds)) } } })
     }, this.timeoutMs))

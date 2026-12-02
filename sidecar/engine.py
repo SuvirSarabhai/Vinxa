@@ -1,6 +1,7 @@
 """Reusable faster-whisper WAV engine. This module does not capture audio."""
 
 from dataclasses import dataclass
+from contextlib import ExitStack
 import importlib
 import os
 from pathlib import Path
@@ -12,6 +13,8 @@ monotonic = perf_counter
 
 from .audio_utils import read_wav, real_time_factor
 from .local_agreement import Word, normalized
+from .language_policy import restrict_languages
+from .live_encoder import live_encoder_context, context_frames
 
 
 class SpeechEngineError(RuntimeError):
@@ -48,6 +51,11 @@ class WordInference:
     words_outside_window: int = 0
     started_monotonic_seconds: float = 0
     completed_monotonic_seconds: float = 0
+    encoder_seconds: float = 0
+    decoder_seconds: float = 0
+    alignment_seconds: float = 0
+    encoder_calls: int = 0
+    encoder_frames: int = 0
 
 
 def model_cache(path: str | Path | None = None) -> Path:
@@ -64,9 +72,10 @@ def model_cache(path: str | Path | None = None) -> Path:
 class SpeechEngine:
     def __init__(self, model: str = "base.en", *, device: str = "cpu", compute_type: str = "int8",
                  cache_dir: str | Path | None = None, cpu_threads: int = 4,
-                 local_files_only: bool = False, model_path: str | Path | None = None):
-        if model not in ("base.en", "small", "tiny.en"):
-            raise ValueError("Supported models are base.en, small and optional tiny.en")
+                 local_files_only: bool = False, model_path: str | Path | None = None,
+                 hotwords: str | None = None):
+        if model not in ("base.en", "base", "small", "tiny.en"):
+            raise ValueError("Supported models are base.en, base, small and optional tiny.en")
         if cpu_threads < 1:
             raise ValueError("CPU thread count must be positive")
         self.model_name = model
@@ -74,6 +83,14 @@ class SpeechEngine:
         self.compute_type = compute_type
         self.cache_dir = model_cache(cache_dir)
         self.cpu_threads = cpu_threads
+        self.encoder_context_seconds = float(os.environ.get('VINXA_ENCODER_CONTEXT_SECONDS', '6'))
+        context_frames(1, self.encoder_context_seconds)  # Validate before loading native code.
+        # Short, optional vocabulary hints, never transcript substitutions.
+        # Keep personal names out of logs and bound decoder prompt overhead.
+        hints = os.environ.get('VINXA_SPEECH_HOTWORDS', '') if hotwords is None else hotwords
+        if not isinstance(hints, str) or len(hints) > 200 or '\x00' in hints:
+            raise ValueError('Speech vocabulary hints must contain at most 200 characters')
+        self.hotwords = ' '.join(hints.split()) or None
         self.local_files_only = local_files_only
         self.model_path = Path(model_path).expanduser() if model_path else None
         self.model_load_seconds = 0.0
@@ -99,7 +116,7 @@ class SpeechEngine:
             identifier = self.model_name
             cached = self.cache_dir / f"models--Systran--faster-whisper-{self.model_name}" / "snapshots"
             if not self.local_files_only and not cached.exists():
-                estimated_bytes = {"tiny.en": 100, "base.en": 200, "small": 600}[self.model_name] * 1024 * 1024
+                estimated_bytes = {"tiny.en": 100, "base.en": 200, "base": 200, "small": 600}[self.model_name] * 1024 * 1024
                 try:
                     free_space = shutil.disk_usage(self.cache_dir).free
                 except OSError as error:
@@ -119,27 +136,35 @@ class SpeechEngine:
             raise SpeechEngineError(code, "Model could not load; check cache integrity, connectivity, disk space and runtime libraries") from error
         self.model_load_seconds = perf_counter() - started
 
-    def transcribe(self, wav_path: str | Path, *, language: str | None = None, beam_size: int = 5) -> Transcription:
+    def transcribe(self, wav_path: str | Path, *, language: str | None = None, beam_size: int = 5,
+                   use_hotwords: bool = False, vad_filter: bool = False) -> Transcription:
         audio = read_wav(wav_path)
         if beam_size < 1:
             raise ValueError("Beam size must be positive")
-        with self._lock:
+        with self._lock, ExitStack() as policies:
             self._load()
             started = perf_counter()
             try:
-                iterator, info = self._model.transcribe(audio.samples, language=language, beam_size=beam_size,
-                                                       vad_filter=False, condition_on_previous_text=False)
+                hinglish = language == 'en-hi'
+                if hinglish:
+                    if self.model_name.endswith('.en'):
+                        raise ValueError('Hinglish requires a multilingual model')
+                    policies.enter_context(restrict_languages(self._model, ('en', 'hi')))
+                iterator, info = self._model.transcribe(audio.samples, language='en' if hinglish else language, beam_size=beam_size,
+                                                       task="transcribe", multilingual=hinglish,
+                                                       vad_filter=vad_filter, condition_on_previous_text=False,
+                                                       **({'hotwords': self.hotwords} if use_hotwords and self.hotwords else {}))
                 segments = [Segment(segment.text.strip(), round(segment.start * 1000), round(segment.end * 1000))
                             for segment in iterator]
             except Exception as error:
                 raise SpeechEngineError("INFERENCE_FAILED", "Local transcription failed") from error
             elapsed = perf_counter() - started
-        lang_prob = float(info.language_probability) if getattr(info, "language_probability", None) is not None else None
-        return Transcription(" ".join(segment.text for segment in segments), segments, getattr(info, "language", language or "en"),
+        lang_prob = float(info.language_probability) if not hinglish and getattr(info, "language_probability", None) is not None else None
+        return Transcription(" ".join(segment.text for segment in segments), segments, 'en-hi' if hinglish else getattr(info, "language", language or "en"),
                              lang_prob, audio.duration_seconds, self.model_load_seconds,
                              elapsed, real_time_factor(elapsed, audio.duration_seconds))
 
-    def transcribe_samples(self, samples, *, language="en", beam_size=1, offset=0) -> WordInference:
+    def transcribe_samples(self, samples, *, language="en", beam_size=1, offset=0, on_progress=None) -> WordInference:
         """Bounded in-memory inference; the existing WAV API remains unchanged."""
         import logging
         import numpy as np
@@ -148,21 +173,35 @@ class SpeechEngine:
             raise SpeechEngineError("INVALID_AUDIO", "Expected bounded finite 16 kHz mono samples")
         if not isinstance(offset, int) or offset < 0 or not 1 <= beam_size <= 5:
             raise SpeechEngineError("INVALID_AUDIO", "Invalid inference options")
+        quiet = float(np.sqrt(np.mean(audio.astype(np.float64) ** 2))) < 0.003
         library_logger = logging.getLogger("faster_whisper")
         library_logger.setLevel(logging.ERROR)
         library_logger.propagate = False
-        with self._lock:
+        with self._lock, ExitStack() as policies:
             self._load()
             started = perf_counter()
             started_monotonic = monotonic()
             try:
+                metrics = policies.enter_context(live_encoder_context(
+                    self._model, len(audio), self.encoder_context_seconds))
+                hinglish = language == 'en-hi'
+                if hinglish:
+                    if self.model_name.endswith('.en'):
+                        raise ValueError('Hinglish requires a multilingual model')
+                    policies.enter_context(restrict_languages(self._model, ('en', 'hi')))
+                automatic = (language is None or hinglish) and not self.model_name.endswith(".en")
                 segments, _ = self._model.transcribe(
-                    audio, language=language, beam_size=beam_size, word_timestamps=True,
+                    # A seed language skips faster-whisper's separate initial
+                    # detect_language encoder pass. multilingual=True replaces
+                    # the seed from this segment's encoder output BEFORE decode.
+                    # It is not a fixed English hint and does not translate.
+                    audio, language="en" if automatic else language, beam_size=beam_size, word_timestamps=True,
+                    task="transcribe", multilingual=automatic,
+                    **({'hotwords': self.hotwords} if self.hotwords and not quiet else {}),
                     condition_on_previous_text=False, vad_filter=False, temperature=0.0,
                     no_speech_threshold=0.6, log_prob_threshold=-1.0, compression_ratio_threshold=2.4,
                     hallucination_silence_threshold=1.0)
                 words = []
-                quiet = float(np.sqrt(np.mean(audio.astype(np.float64) ** 2))) < 0.003
                 segments_seen = segments_filtered = words_outside_window = 0
                 for segment in segments:
                     segments_seen += 1
@@ -174,6 +213,7 @@ class SpeechEngine:
                     if quiet and normalized(segment.text) in {"thankyouforwatching", "thanksforwatching", "subscribe"}:
                         segments_filtered += 1
                         continue
+                    previous_count = len(words)
                     for word in segment.words or []:
                         start, end = round(word.start * 16000), round(word.end * 16000)
                         # Word timestamps are quantized and can slightly exceed
@@ -185,13 +225,24 @@ class SpeechEngine:
                             words.append(Word(word.word, offset + start, offset + end))
                         else:
                             words_outside_window += 1
+                    # A lazy generator can yield useful text and then spend
+                    # seconds decoding another tail. Publish a copy now; the
+                    # caller alone decides when the completed result is final.
+                    if on_progress is not None and len(words) > previous_count:
+                        on_progress(WordInference(tuple(words), perf_counter() - started,
+                            segments_seen, segments_filtered, words_outside_window,
+                            started_monotonic, monotonic(), metrics.encoder_seconds,
+                            metrics.decoder_seconds, metrics.alignment_seconds,
+                            metrics.encoder_calls, metrics.encoder_frames))
             except Exception as error:
                 raise SpeechEngineError("INFERENCE_FAILED", "Local word inference failed") from error
             return WordInference(tuple(words), perf_counter() - started, segments_seen, segments_filtered, words_outside_window,
-                                 started_monotonic, monotonic())
+                                 started_monotonic, monotonic(), metrics.encoder_seconds, metrics.decoder_seconds,
+                                 metrics.alignment_seconds, metrics.encoder_calls, metrics.encoder_frames)
 
     def warmup(self, *, language="en"):
         import numpy as np
         self.load()
         # Only execute synthetic inference; never publish or save its hypothesis.
-        self.transcribe_samples(np.zeros(8000, dtype=np.float32), language=language)
+        # Synthetic silence is warm-up, not evidence for a detected language.
+        self.transcribe_samples(np.zeros(8000, dtype=np.float32), language="en" if language in (None, 'en-hi') else language)

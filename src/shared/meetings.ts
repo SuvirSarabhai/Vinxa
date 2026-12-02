@@ -30,7 +30,7 @@ export const librarySchema = z.object({
   stats: z.object({ totalMeetings: timestamp, pendingActions: timestamp }).strict()
 }).strict()
 export type LibraryData = z.infer<typeof librarySchema>
-export const speechModelSchema = z.enum(['default', 'tiny.en', 'base.en', 'small'])
+export const speechModelSchema = z.enum(['default', 'tiny.en', 'base.en', 'base', 'small'])
 export const notesSettingsSchema = z.object({
   speechModel: speechModelSchema.default('default'),
   provider: z.enum(['ollama', 'openai']).default('ollama'),
@@ -78,7 +78,7 @@ export interface AudioSpooler {
   endSource(source: AudioSourceName, padding: number): Promise<void>
   finalize(): Promise<{ microphoneAudioPath: string | null; systemAudioPath: string | null }>
 }
-export interface NotesRequest { prompt: string; allowedSourceIds?: readonly string[] }
+export interface NotesRequest { prompt: string; allowedSourceIds?: readonly string[]; signal?: AbortSignal }
 export interface ProviderResponse {
   content: string
   metrics: { durationMs: number; loadMs?: number; inputTokens?: number; outputTokens?: number }
@@ -86,7 +86,7 @@ export interface ProviderResponse {
 export interface NotesProvider {
   readonly name: string
   readonly model: string
-  available(): Promise<{ available: boolean; message?: string }>
+  available(signal?: AbortSignal): Promise<{ available: boolean; message?: string }>
   generate(request: NotesRequest): Promise<ProviderResponse>
 }
 export interface NoteSources {

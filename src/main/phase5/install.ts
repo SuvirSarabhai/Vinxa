@@ -13,6 +13,7 @@ import { encryptionStatus, requestEncryption } from './encryption'
 import { saveSpeechTuning, speechTuning } from './speech'
 import { installedSpeechModel } from '../sidecar-manager'
 import { savedNotesSettings } from '../insights/settings'
+import { getAppSpeech } from '../speech-service'
 
 export function installPhase5(options: {
   store: MeetingStore; controller: SessionController; library: BrowserWindow;
@@ -42,7 +43,8 @@ export function installPhase5(options: {
     switch (command.type) {
       case 'overview': return { message: 'Meeting tools are available from the workspace sidebar.',
         meetings: store.list().meetings.map(({ id, title }) => ({ id, title })), detecting: store.setting('meeting-detection') === 'true',
-        encryption: await encryptionStatus(store.userData), speech: speechTuning(store.userData) }
+        encryption: await encryptionStatus(store.userData), speech: speechTuning(store.userData),
+        speechRuntime: getAppSpeech()?.configuration }
       case 'bookmark': bookmark(); return { message: 'Bookmark saved.' }
       case 'detail': return { message: '', bookmarks: bookmarks(store, command.id),
         crm: z.array(z.object({ recordId: z.string(), endpoint: z.string(), status: z.string(), sentAt: z.number().nullable() }))

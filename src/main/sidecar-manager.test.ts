@@ -3,6 +3,9 @@ import type { ChildProcess, SpawnOptions } from 'node:child_process'
 import { PassThrough } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
 import { randomUUID } from 'node:crypto'
+import { mkdtemp, readdir, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { SidecarManager } from './sidecar-manager'
 
@@ -78,6 +81,31 @@ function setup(overrides = {}) {
 }
 
 describe('sidecar supervisor', () => {
+  it('starts with explicitly enabled diagnostics after asynchronous directory preparation', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'vinxa-supervisor-test-'))
+    vi.stubEnv('VINXA_DIAGNOSTICS_DIR', directory)
+    const test = setup()
+    const start = test.manager.start(test.session)
+    void start.catch(() => undefined) // Observe failure even if readiness setup throws.
+    try {
+      await vi.waitFor(() => expect(test.children).toHaveLength(1))
+      test.ready()
+      await start
+      expect(test.manager.ready).toBe(true)
+      const environment = test.spawnProcess.mock.calls[0][2].env!
+      expect(environment.VINXA_DIAGNOSTICS_PATH).toMatch(/^.+sidecar-.+\.json$/)
+      expect(environment.VINXA_DIAGNOSTICS_PATH!.startsWith(directory)).toBe(true)
+      await test.manager.stop()
+      // The import-time diagnostics singleton must not inherit the user's run
+      // folder. Enabling child diagnostics here should not change that singleton.
+      expect(await readdir(directory)).toEqual([])
+    } finally {
+      await test.manager.stop()
+      await start.catch(() => undefined)
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   it('waits for handshake and warmed readiness; authenticates without token in argv or URL', async () => {
     const test = setup()
     const start = test.manager.start(test.session)

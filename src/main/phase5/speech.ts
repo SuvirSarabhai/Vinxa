@@ -14,7 +14,7 @@ export function speechTuning(root: string) {
 }
 export function saveSpeechTuning(root: string, input: z.input<typeof speechTuningSchema>): void {
   const value = speechTuningSchema.parse(input)
-  if (value.language !== 'en' && value.model.endsWith('.en')) throw new Error('Hindi requires the multilingual small model.')
+  if (value.language !== 'en' && value.model.endsWith('.en')) throw new Error('Hinglish, Auto and Hindi modes require a multilingual model: base or small.')
   const path = join(root, filename), temporary = path + '.tmp'
   writeFileSync(temporary, JSON.stringify(value))
   renameSync(temporary, path)
@@ -23,6 +23,7 @@ export function applySpeechTuning(root: string): void {
   if (!existsSync(join(root, filename))) return
   const v = speechTuning(root)
   const defaults = { VINXA_SPEECH_MODEL: v.model, VINXA_SPEECH_LANGUAGE: v.language,
+    VINXA_SPEECH_HOTWORDS: v.hotwords,
     VINXA_VAD_THRESHOLD: String(v.vadThreshold), VINXA_VAD_RELEASE: String(v.vadRelease) }
   for (const [key, value] of Object.entries(defaults)) process.env[key] ??= value
 }

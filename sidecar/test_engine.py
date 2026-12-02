@@ -121,3 +121,18 @@ def test_inference_failure_is_sanitized(tmp_path, wav, monkeypatch):
 def test_repository_cache_is_rejected():
     with pytest.raises(SpeechEngineError, match="outside"):
         SpeechEngine(cache_dir=Path(__file__).resolve().parent / "models")
+
+
+def test_wav_refinement_opts_into_hotwords_and_vad_without_changing_existing_defaults(wav, tmp_path, monkeypatch):
+    model = Mock()
+    model.transcribe.side_effect = lambda *a, **kw: (iter([]), SimpleNamespace(language='en'))
+    monkeypatch.setattr('sidecar.engine.importlib.import_module',
+                        lambda _: SimpleNamespace(WhisperModel=lambda *a, **k: model))
+    engine = SpeechEngine(model='small', cache_dir=tmp_path / 'cache', hotwords='Navya, Aniket')
+    engine.transcribe(wav, language='en-hi')
+    assert 'hotwords' not in model.transcribe.call_args.kwargs
+    assert model.transcribe.call_args.kwargs['vad_filter'] is False
+    engine.transcribe(wav, language='en-hi', use_hotwords=True, vad_filter=True)
+    options = model.transcribe.call_args.kwargs
+    assert options['hotwords'] == 'Navya, Aniket' and options['vad_filter'] is True
+    assert options['task'] == 'transcribe' and options['multilingual'] is True

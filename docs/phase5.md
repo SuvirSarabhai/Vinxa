@@ -1,5 +1,20 @@
 # Phase 5 implementation and user-run acceptance
 
+Speech settings update, 2 December: Tools now persists optional Hotwords (up to
+200 characters) alongside model, language and VAD settings. Old files load with
+empty hints. The startup environment applies saved hints unless an explicit
+`VINXA_SPEECH_HOTWORDS` override exists; an empty override intentionally disables
+them. Save, Quit from the tray, and reopen to apply changes. Hotwords are hints,
+not guaranteed corrections or a latency optimization.
+
+The expandable **Active speech settings** view shows the current model,
+language, hotwords, readiness, CPU threads, beam size, update interval, window
+and VAD values. The service captures these settings for child launches/restarts.
+This lets users compare PowerShell launches with saved app settings. Selecting
+a value in the form alone does not change a warmed engine. The current profile
+was verified to select small + Hinglish in both saved model locations; no model
+mismatch was established as the cause of the reported launch-dependent delay.
+
 28 November 2026. Both developers' code work. Navigation now lives in a left
 sidebar with **Home, Library, Tools and Settings**, as requested. Open **Tools**
 to see bookmarks and optional features inside the main window. The tray Tools
@@ -20,7 +35,7 @@ honest tools empty state without calling unavailable persistence APIs.
 | FR20 encryption | Optional Windows EFS conversion of the profile before opening files on next launch, inherited encryption for new files, actual attribute verification. Supported Windows edition and NTFS required. No SQLCipher or password-based encryption. |
 | FR18 remote clustering | Optional local Sherpa ONNX worker over completed system WAVs, up to one hour. Derived segment labels use dominant overlap; ambiguous passages retain Remote. Search, notes input and exports use the labels; original text remains immutable. |
 | FR23 Ask Vinxa | Local extractive transcript retrieval across saved meetings with exact text, meeting/speaker/time citations, clickable passage navigation and explicit not found. No generated synthesis or semantic-search claim. |
-| Speech configuration | Validated local model/language/VAD controls, applied after restart. Hindi requires multilingual `small`. Existing defaults stay base.en / English / VAD 0.5 onset and 0.35 release until changed. |
+| Speech configuration | Validated local model/language/VAD controls, applied after restart. Hindi/mixed speech requires multilingual `base` or `small`. Existing defaults stay base.en / English / VAD 0.5 onset and 0.35 release until changed. |
 
 The architecture and privacy handoff are [architecture.md](architecture.md) and
 [privacy-and-consent.md](privacy-and-consent.md). Optional feature code is present;
@@ -110,7 +125,15 @@ recordings still readable. EFS is not protection against the signed-in user.
 
 Start from the existing defaults; change one model/VAD setting at a time. Install
 the selected speech model first. English-only models cannot transcribe Hindi;
-choose small and the Hindi language option for the code-switched test. Quit and
+choose multilingual base or small and **Hinglish (English + Hindi only)** for the code-switched test.
+The Hindi option is a fixed hint for Hindi-focused speech, not the mixed-language
+mode. Hinglish restricts the existing per-segment language probabilities to en/hi
+before decoding, preventing Urdu from being selected as the language. It does
+not rewrite output text or guarantee correct words/scripts. Auto remains
+unrestricted. Auto uses a null wire language and per-segment detection; streaming avoids
+redundant initial detection with a tokenizer seed that detection replaces before
+decoding. The task remains transcribe. It does not guarantee script selection or correct
+spelling of names. Quit and
 reopen after saving. Explicit `VINXA_*` environment settings override saved
 startup tuning, while the existing saved speech-model selection selects the
 actual model. Do not change model and language independently to an incompatible

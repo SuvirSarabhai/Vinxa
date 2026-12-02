@@ -19,6 +19,7 @@ import { settingsUpdateSchema } from '../shared/meetings'
 import { DiskSpace } from './disk-space'
 import { OllamaNotesProvider } from './insights/ollama'
 import { OpenAINotesProvider } from './insights/openai'
+import { withRecordingPriority } from './insights/recording-priority'
 
 export function installMeetings(window: BrowserWindow, recording: RecordingBackend, store: MeetingStore, onDeleted: (id: string) => void) {
   markInterrupted(store)
@@ -38,14 +39,15 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
   const operations=new Set<string>()
   const pendingOperations=new Set<Promise<unknown>>()
   const persisted=withMeetingPersistence(recording, store, notes, changed)
-  const backend = disk.wrap({...persisted,start:async(...args)=>{
-    if(operations.size||notes.isRunning())throw new Error('Wait for the current notes or meeting operation to finish before recording.')
-    await persisted.start(...args)
-  }})
-  const queue=new NotesQueue(store,notes,changed,()=>!operations.size&&!disposed)
+  const priority = withRecordingPriority(persisted, notes, () => operations.size > 0, () => {
+    setImmediate(() => { if (!disposed) void queue.tick().catch(() => undefined) })
+  })
+  const backend = disk.wrap(priority.backend)
+  const queue=new NotesQueue(store,notes,changed,()=>!operations.size&&!priority.reserved&&!disposed)
   queue.start()
   void disk.check(2)
   async function exclusive<T>(id:string,operation:()=>Promise<T>,allowNotes=false):Promise<T>{
+    if (priority.reserved && !store.db.prepare("SELECT 1 FROM meetings WHERE recordingStatus IN ('recording','paused','stopping')").get()) throw new Error('Recording is starting. Wait for it to finish starting before another meeting operation.')
     if(operations.size||(!allowNotes&&notes.isRunning()))throw new Error('Another meeting operation is in progress.')
     operations.add(id)
     const work=Promise.resolve().then(operation)
@@ -112,6 +114,9 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
       const command = meetingCommandSchema.parse(input)
       if (command.type !== kind) throw new Error('Meeting command does not match its channel.')
       if(operations.size||deletionPending(store,command.id))throw new Error('Another operation or deletion is pending for this meeting.')
+      if (command.type === 'notes' && (priority.reserved || store.db.prepare("SELECT 1 FROM meetings WHERE recordingStatus IN ('recording','paused','stopping')").get())) {
+        throw new Error('Stop the active recording before generating notes so the model does not slow live transcription.')
+      }
       if (command.type === 'rename') store.rename(command.id, command.title)
       else if (command.type === 'speaker') store.renameSpeaker(command.id, command.source, command.name)
       else if (command.type === 'action') store.actionStatus(command.id, command.actionId, command.status)

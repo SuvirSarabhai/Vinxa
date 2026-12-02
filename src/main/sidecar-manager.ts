@@ -39,7 +39,7 @@ function deferred<T>() {
 export class SidecarOperationError extends Error {}
 
 export function installedSpeechModel(resourcesPath: string, model: string): string | undefined {
-  if (!['base.en', 'small', 'tiny.en'].includes(model)) return
+  if (!['base.en', 'base', 'small', 'tiny.en'].includes(model)) return
   const complete = (directory: string) => ['model.bin', 'config.json', 'tokenizer.json'].every(file => existsSync(join(directory, file)))
   const bundled = join(resourcesPath, 'sidecar', 'models', model)
   if (complete(bundled)) return bundled
@@ -62,7 +62,7 @@ export function resolveSidecarRuntime(paths: { appPath: string; resourcesPath: s
     const modelPath = join(paths.resourcesPath, 'sidecar', 'models', model)
     return { command: bundled, args: [], env: {
       HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1',
-      ...(!process.env.VINXA_SPEECH_MODEL_PATH && ['base.en', 'small', 'tiny.en'].includes(model) && existsSync(join(modelPath, 'model.bin'))
+      ...(!process.env.VINXA_SPEECH_MODEL_PATH && ['base.en', 'base', 'small', 'tiny.en'].includes(model) && existsSync(join(modelPath, 'model.bin'))
         ? { VINXA_SPEECH_MODEL_PATH: modelPath } : {})
     } }
   }
@@ -127,7 +127,7 @@ export class SidecarManager {
 
   get ready(): boolean { return this.available && !this.stopping && !this.permanent }
 
-  async prewarm(model = 'base.en', language = 'en'): Promise<void> {
+  async prewarm(model = 'base.en', language: string | null = 'en'): Promise<void> {
     this.standby = true
     await this.start({ sessionId: randomUUID(), meetingId: 'speech-warmup', model, language, enabledSources: ['mic', 'system'] })
   }

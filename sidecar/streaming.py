@@ -3,7 +3,7 @@
 import asyncio
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 import os
 from time import perf_counter as monotonic
@@ -18,6 +18,7 @@ from .local_agreement import LocalAgreement
 from .protocol import ProtocolError
 from .sample_accounting import SampleAccounting
 from .scheduling import FairQueue
+from .final_spool import FinalSpool
 from .vad import SileroScorer, VadGate, VadSettings
 
 
@@ -70,8 +71,10 @@ class Utterance:
     provisional_start: int = 0
     provisional_end: int = 0
     last_pass_sample: int = 0
-    live_passes: int = 0
     ended_at_ms: float | None = None
+    # Progress through a fully decoded but empty live window is independent of
+    # committed text. Finals may still revisit its audio; this is not a commit.
+    preview_scanned_through: int = 0
 
 
 @dataclass
@@ -84,6 +87,9 @@ class Job:
     created: float = field(default_factory=monotonic)
     timing: dict = field(default_factory=dict)
     frames: tuple = ()
+    running_at: float | None = None
+    parts: tuple = ()
+    preview_only: bool = False
 
     @property
     def source(self):
@@ -127,11 +133,16 @@ class StreamingPipeline:
         self.dedup = EchoDeduplicator()
         self.last_dequeued = {}
         self.sources = {}
-        self.queue = FairQueue(config["enabledSources"], self.settings.queue_per_source)
+        self.final_spool = FinalSpool(config['sessionId'], root=os.environ.get('VINXA_INFERENCE_SPOOL_ROOT'))
+        self.queue = FairQueue(config["enabledSources"], self.settings.queue_per_source, spool=self.final_spool)
         self.queue.observe = self._observe_queue
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="vinxa-inference")
         self.worker = None
+        self.lag_monitor = None
         self.current_job = None
+        self.inference_seconds = 0.0
+        self.last_slow_warning = float('-inf')
+        self.last_backlog_warning = float('-inf')
         self.vad_executor = ThreadPoolExecutor(max_workers=len(config["enabledSources"]), thread_name_prefix="vinxa-vad")
         self.outbox = asyncio.Queue(maxsize=self.settings.event_queue_size)
         self.sender = None
@@ -142,7 +153,7 @@ class StreamingPipeline:
         self.idle.set()
 
     def _observe_queue(self, stage, job):
-        self.diagnostics.record(stage, job.source, len(job.samples), start=job.start, end=job.end,
+        self.diagnostics.record(stage, job.source, job.end - job.start, start=job.start, end=job.end,
                                 utterance=job.utterance.number, final=job.final,
                                 age_ms=(monotonic() - job.created) * 1000, queue_depth=self.queue.depth)
 
@@ -234,6 +245,7 @@ class StreamingPipeline:
                 state.consumer = asyncio.create_task(self._consume(state))
             self.ready = True
             self.worker = asyncio.create_task(self._run())
+            self.lag_monitor = asyncio.create_task(self._monitor_lag())
             await self.status("ready")
             await self._flush_events()
         except asyncio.CancelledError:
@@ -249,6 +261,46 @@ class StreamingPipeline:
             raise ProtocolError("NOT_READY", "Transcription engine is unavailable", True)
         if source is not None and source not in self.sources:
             raise ProtocolError("SOURCE_DISABLED", "Audio source is disabled")
+
+    def _job_delay(self, job, now=None):
+        """Audio-window age when capture timing exists; job age otherwise.
+
+        Capture timestamps have already been mapped to the sidecar clock.
+        Never add inference duration to this age: elapsed inference is already
+        included. Neither value measures first visible words in the renderer.
+        """
+        now = monotonic() if now is None else now
+        last = next((frame for frame in reversed(job.frames)
+                     if frame['startSample'] < job.end <= frame['startSample'] + frame['sampleCount']
+                     and 'captureTimeMs' in frame), None)
+        if last is not None:
+            captured_end = last['captureTimeMs'] + (job.end - last['startSample']) / 16
+            return max(0, now - captured_end / 1000), True
+        return max(0, now - job.created), False
+
+    async def _warn_if_slow(self, seconds, *, audio_age=False):
+        if (not self.closed and not self.failed and not self.paused and seconds > 3 and
+                monotonic() - self.last_slow_warning >= 15):
+            self.last_slow_warning = monotonic()
+            measurement = (f"Latest audio in a {self.config['model']} processing window is about {seconds:.1f} seconds old. "
+                           if audio_age else f"A {self.config['model']} speech job has spent about {seconds:.1f} seconds queued or processing. ")
+            await self.error("INFERENCE_SLOW", measurement +
+                             "This is a processing estimate, not measured word-to-screen delay. Compare microphone-only with both audio sources to check load. Original audio is saved separately by the desktop app.")
+
+    async def _monitor_lag(self):
+        try:
+            while not self.closed:
+                await asyncio.sleep(1)
+                job = self.current_job
+                if job is not None and job.utterance.epoch == self.sources[job.source].epoch:
+                    seconds, audio_age = self._job_delay(job)
+                    await self._warn_if_slow(seconds, audio_age=audio_age)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # Transport failure is handled by the sender/owner; a monitor never
+            # tears down the capture path or starts another inference worker.
+            return
 
     async def anchor(self, source, sample, dropped=0, *, discontinuity=False):
         await self._require(source)
@@ -407,6 +459,9 @@ class StreamingPipeline:
                 # sustained inference rate on CPU. Later passes keep the normal
                 # cadence and the queue still coalesces stale live snapshots.
                 first_pass = state.current.last_pass_sample == state.current.start
+                # Keep capture cadence independent of the preceding inference.
+                # The single worker and coalescing queue already bound compute;
+                # adding up to three seconds here delays otherwise-idle work.
                 interval = min(self.settings.interval, 0.6) if first_pass else self.settings.interval
                 if state.buffer.end - state.current.last_pass_sample >= interval * 16000:
                     await self._schedule(state, False, state.buffer.end)
@@ -437,25 +492,45 @@ class StreamingPipeline:
         utterance = state.current
         if utterance is None:
             return
-        start = max(utterance.start, utterance.agreement.committed_through - round(self.settings.overlap_seconds * 16000),
-                    end - round(self.settings.window_seconds * 16000))
+        observed_end = end
+        # Finals retain per-source FIFO. Under saturation a separate bounded
+        # preview may run ahead, but must never advance final commitment.
+        start = max(utterance.start, utterance.agreement.committed_through - round(self.settings.overlap_seconds * 16000), state.buffer.start)
+        if not final:
+            start = max(start, utterance.preview_scanned_through - round(self.settings.overlap_seconds * 16000))
+            # Keep unprocessed audio in order; only move beyond a prefix once
+            # it was decoded as a full empty window or its text was committed.
+            end = min(end, start + round(self.settings.window_seconds * 16000))
         samples, start = state.buffer.snapshot(start, end)
         if not len(samples):
             return
         await self._loss(state, max(utterance.start, utterance.agreement.committed_through),
-                         start, "Uncommitted audio moved outside the rolling window")
+                         start, "Uncommitted audio exceeded the bounded buffer")
         if self.paused or self.closed or utterance.epoch != state.epoch:
             self.diagnostics.record("snapshot_invalidated", state.source, len(samples))
             return
         provenance = tuple(dict(frame) for frame in state.frame_history
                            if frame["startSample"] < end and frame["startSample"] + frame["sampleCount"] > start)
-        if self.queue.put(Job(utterance, samples, start, end, final, frames=provenance)):
-            utterance.last_pass_sample = end
+        job = Job(utterance, samples, start, end, final, frames=provenance)
+        if final:
+            self.queue.refresh_final_preview(job, round(self.settings.window_seconds * 16000))
+        accepted = self.queue.put(job)
+        if not accepted and final:
             self.idle.clear()
-        else:
-            await self.error("AUDIO_DROPPED", "Inference finalization queue reached its limit")
+            try:
+                accepted = await self.queue.defer_final(job)
+            except (OSError, RuntimeError):
+                if not self.paused and not self.closed:
+                    await self.error('TRANSCRIPTION_BACKLOG_FULL', 'Transcription backlog storage is full or unavailable. Saved meeting audio is separate. Stop and use a lighter model; some text may be missing.')
+            if accepted and monotonic() - self.last_backlog_warning >= 15:
+                self.last_backlog_warning = monotonic()
+                await self.error('TRANSCRIPTION_BACKLOG', 'Final transcription is behind and queued on disk. New provisional captions share processing time with that backlog; final corrections may arrive later. Original audio is saved separately.')
+        if accepted:
+            utterance.last_pass_sample = observed_end
+            self.idle.clear()
+        elif not self.paused and not self.closed and utterance.epoch == state.epoch:
             await self._loss(state, max(start, utterance.agreement.committed_through), end,
-                             "Finalization audio could not be queued")
+                             "Final transcription snapshot could not be retained")
 
     async def _loss(self, state, start, end, message):
         # Window cropping and later ring eviction can describe the same samples.
@@ -465,7 +540,8 @@ class StreamingPipeline:
         if lost:
             reason = {"Uncommitted audio exceeded the bounded buffer": 1,
                       "Uncommitted audio moved outside the rolling window": 2,
-                      "Finalization audio could not be queued": 3}.get(message, 0)
+                      "Finalization audio could not be queued": 3,
+                      "Final transcription snapshot could not be retained": 3}.get(message, 0)
             self.diagnostics.record("context_lost", state.source, lost, reason=reason, start=start, end=end)
             await self.error("AUDIO_DROPPED", message)
             await self.status("processing", metrics={"source": state.source,
@@ -518,16 +594,214 @@ class StreamingPipeline:
             event["text"] = ""
         await self._emit(event, trace=trace)
 
-    async def _run(self):
+    async def _batch_finals(self, first):
+        """Amortize one encoder pass across nearby finished turns of ONE source.
+
+        Never mix mic and system audio or decode beyond the configured window.
+        Each original utterance retains its identity and provisional cancellation.
+        """
+        if not first.final:
+            return first
+        parts = [first]
+        left, right = first.start, first.end
+        while len(parts) < 8:
+            following = self.queue.peek(first.source)
+            if (following is None or not following.final or following.key == parts[-1].key or
+                    following.utterance.epoch != first.utterance.epoch or
+                    following.utterance.start - right > 16000 or
+                    max(right, following.end) - min(left, following.start) > round(self.settings.window_seconds * 16000)):
+                break
+            following = await self.queue.take(first.source)
+            parts.append(following)
+            left, right = min(left, following.start), max(right, following.end)
+        if len(parts) == 1:
+            return first
+        samples = np.zeros(right - left, dtype=np.float32)
+        for part in parts:
+            samples[part.start - left:part.end - left] = part.samples
+        self.diagnostics.record('final_batch', first.source, len(samples), jobs=len(parts), start=left, end=right)
+        return replace(first, samples=samples, start=left, end=right, parts=tuple(parts),
+                       created=min(part.created for part in parts),
+                       frames=tuple(frame for part in parts for frame in part.frames))
+
+    @staticmethod
+    def _group_words(job, words):
+        parts = job.parts or (job,)
+        groups = [[] for _ in parts]
+        for word in words:
+            overlaps = [max(0, min(word.end, part.end) - max(word.start, part.start, part.utterance.start)) for part in parts]
+            best = max(range(len(parts)), key=lambda index: overlaps[index])
+            if overlaps[best]:
+                groups[best].append(word)
+        return tuple(zip(parts, groups))
+
+    async def _finish_final_batch(self, state, job, words):
+        for part, group in self._group_words(job, words):
+            final = part.utterance.agreement.finish(group)
+            timing_job = replace(job, utterance=part.utterance) if job.parts else job
+            await self._text(part.utterance, final, True, job=timing_job)
+            state.final_through = max(state.final_through, part.utterance.agreement.committed_through)
+
+    async def _promote_completed_preview(self, job, words):
+        """Reuse a completed pass when it already covers the queued final.
+
+        No reuse across utterances/epochs, with newly captured speech, or when
+        the model produced no words. Keep the original inference timestamps.
+        """
+        if job.final or job.preview_only or not words:
+            return False
+        final = self.queue.peek(job.source)
+        if (final is None or not final.final or final.utterance is not job.utterance or
+                final.utterance.epoch != self.sources[job.source].epoch or
+                final.start < job.start or final.end > job.end or final.samples is None):
+            return False
+        # Alignment extending beyond the final boundary needs its own pass.
+        if any(word.end > final.end for word in words):
+            return False
+        covered = job.samples[final.start - job.start:final.end - job.start]
+        if not np.array_equal(covered, final.samples):
+            return False
+        # peek/take have no intervening yield for an in-memory queue entry.
+        await self.queue.take(job.source)
+        job.final = True
+        self.diagnostics.record('final_reused_completed_preview', job.source, final.end - final.start)
+        return True
+
+    def _refresh_preview(self, state, job):
+        """Refresh live work without skipping audio that has never been decoded.
+
+        Closed utterances/finals own immutable snapshots. Never extend those
+        into a later speaker turn, or change the job's original queue age.
+        """
+        if job.final or state.current is not job.utterance or job.utterance.epoch != state.epoch:
+            return
+        start = max(job.start, job.utterance.agreement.committed_through -
+                    round(self.settings.overlap_seconds * 16000),
+                    job.utterance.preview_scanned_through - round(self.settings.overlap_seconds * 16000))
+        if job.preview_only:
+            # Provisional-only work can show current speech without discarding
+            # older final work or moving its text/retention cursor forward.
+            start = max(start, state.buffer.start,
+                        state.buffer.end - round(self.settings.window_seconds * 16000))
+        if start < state.buffer.start:
+            # The queued copy may be the last owner of an evicted prefix.
+            # Freshness must not discard those not-yet-decoded words.
+            return
+        end = min(state.buffer.end, start + round(self.settings.window_seconds * 16000))
+        if end <= start:
+            return
+        job.samples, job.start = state.buffer.snapshot(start, end)
+        job.end = end
+        job.frames = tuple(dict(frame) for frame in state.frame_history
+                           if frame['startSample'] < end and frame['startSample'] + frame['sampleCount'] > job.start)
+        job.utterance.last_pass_sample = max(job.utterance.last_pass_sample, state.buffer.end)
+        self.diagnostics.record('preview_refreshed', job.source, len(job.samples), start=job.start, end=end)
+
+    def _advance_empty_preview(self, state, job, words):
+        """Do not pin live scanning forever to a full window without new words.
+
+        Keep the original PCM and finalization cursor intact. Short first passes
+        still get more context, and a finished turn still gets its final decode.
+        No text is fabricated or marked stable by this scanning decision.
+        """
+        if (job.final or job.preview_only or words or state.current is not job.utterance or
+                job.utterance.epoch != state.epoch or
+                job.end - job.start < round(self.settings.window_seconds * 16000)):
+            return
+        job.utterance.preview_scanned_through = max(job.utterance.preview_scanned_through, job.end)
+        self.diagnostics.record('empty_preview_advanced', job.source, job.end - job.start,
+                                start=job.start, end=job.end)
+
+    async def _infer_with_previews(self, job, wait_ms):
+        """Deliver recognized segments while a lazy native inference continues.
+
+        One bounded mailbox, one native worker, no extra decoding. Progress is
+        provisional only and never advances the agreement/commitment cursor.
+        """
         loop = asyncio.get_running_loop()
+        updates = asyncio.Queue(maxsize=1)
+        accepting = True
+
+        def enqueue(result):
+            if not accepting:
+                return
+            if updates.full():
+                updates.get_nowait()
+            updates.put_nowait(result)
+
+        def progress(result):
+            try:
+                loop.call_soon_threadsafe(enqueue, result)
+            except RuntimeError:
+                pass  # Event loop already closed during application shutdown.
+
+        async def deliver():
+            while True:
+                result = await updates.get()
+                state = self.sources[job.source]
+                if self.closed or self.paused or job.utterance.epoch != state.epoch:
+                    continue
+                words = [word for word in result.words if word.end > state.final_through]
+                if not words:
+                    continue
+                preview = replace(job, final=False, timing={
+                    "worker_start": result.started_monotonic_seconds,
+                    "worker_complete": result.completed_monotonic_seconds,
+                    "duration_ms": result.inference_seconds * 1000, "queue_wait_ms": wait_ms})
+                self.diagnostics.record('inference_progress', job.source, job.end - job.start,
+                    words=len(words), elapsed_ms=result.inference_seconds * 1000)
+                # Reuse finalization's timestamp mapping so a batched decode
+                # can expose early words without merging speaker-turn identities.
+                for part, group in self._group_words(job, words):
+                    if self.closed or self.paused or part.utterance.epoch != state.epoch:
+                        break
+                    if group:
+                        await self._text(part.utterance, group, False,
+                                         job=replace(preview, utterance=part.utterance))
+
+        sender = asyncio.create_task(deliver())
+        try:
+            result = await loop.run_in_executor(self.executor, partial(
+                self.engine.transcribe_samples, job.samples, language=self.config["language"],
+                beam_size=self.settings.beam_size, offset=job.start, on_progress=progress))
+            if sender.done():
+                sender.result()  # Do not hide a failed progress publisher.
+            return result
+        finally:
+            accepting = False
+            sender.cancel()
+            await asyncio.gather(sender, return_exceptions=True)
+
+    async def _run(self):
         try:
             while not self.closed:
                 job = await self.queue.get()
                 if job is None:
                     break
+                job = await self._batch_finals(job)
+                state, utterance = self.sources[job.source], job.utterance
+                if utterance.epoch != state.epoch:
+                    self.diagnostics.record("inference_skipped_invalidated", job.source, len(job.samples))
+                    self._refresh_idle()
+                    continue
+                self._refresh_preview(state, job)
+                # A queued snapshot was taken before earlier work committed.
+                # Strip that already-finalized prefix instead of re-encoding it.
+                if job.end <= state.final_through and not any(part.utterance.provisional for part in (job.parts or (job,))):
+                    self.diagnostics.record("inference_skipped_committed", job.source, len(job.samples))
+                    self._refresh_idle()
+                    continue
+                trim = min(job.end, max(job.start, state.final_through - round(self.settings.overlap_seconds * 16000)))
+                if trim > job.start:
+                    job.samples = job.samples[trim - job.start:].copy()
+                    job.start = trim
+                if not len(job.samples):
+                    self._refresh_idle()
+                    continue
                 self.busy = True
                 self.current_job = job
                 dequeued = monotonic()
+                job.running_at = dequeued
                 wait_ms = (dequeued - job.created) * 1000
                 last = self.last_dequeued.get(job.source, dequeued)
                 self.last_dequeued[job.source] = dequeued
@@ -535,38 +809,51 @@ class StreamingPipeline:
                     end=job.end, final=job.final, utterance=job.utterance.number, queue_wait_ms=wait_ms,
                     scheduling_interval_ms=(dequeued - last) * 1000, window_ms=len(job.samples) / 16)
                 await self.status("processing")
-                result = await loop.run_in_executor(self.executor, partial(
-                    self.engine.transcribe_samples, job.samples, language=self.config["language"],
-                    beam_size=self.settings.beam_size, offset=job.start))
+                result = await self._infer_with_previews(job, wait_ms)
+                self.inference_seconds = max(result.inference_seconds, monotonic() - dequeued)
                 self.diagnostics.record("inference_complete", job.source, len(job.samples),
                     start=job.start, end=job.end, utterance=job.utterance.number, final=job.final,
                     duration_ms=result.inference_seconds * 1000, wall_ms=(monotonic() - dequeued) * 1000,
                     words=len(result.words), worker_start=getattr(result, "started_monotonic_seconds", 0),
                     worker_complete=getattr(result, "completed_monotonic_seconds", 0), segments_seen=getattr(result, "segments_seen", 0),
+                    encoder_ms=getattr(result, "encoder_seconds", 0) * 1000,
+                    decoder_ms=getattr(result, "decoder_seconds", 0) * 1000,
+                    alignment_ms=getattr(result, "alignment_seconds", 0) * 1000,
+                    encoder_calls=getattr(result, "encoder_calls", 0),
+                    encoder_frames=getattr(result, "encoder_frames", 0),
                     segments_filtered=getattr(result, "segments_filtered", 0),
                     words_outside_window=getattr(result, "words_outside_window", 0))
                 state, utterance = self.sources[job.source], job.utterance
+                lag_seconds, audio_age = self._job_delay(job)
+                self.diagnostics.record('job_delay', job.source, len(job.samples),
+                                        delay_ms=lag_seconds * 1000, capture_timed=audio_age,
+                                        job_turnaround_ms=(monotonic() - job.created) * 1000)
+                if utterance.epoch == state.epoch:
+                    await self._warn_if_slow(lag_seconds, audio_age=audio_age)
                 state.accounting.infer(job.start, job.end)
                 job.timing = {"worker_start": getattr(result, "started_monotonic_seconds", 0),
                               "worker_complete": getattr(result, "completed_monotonic_seconds", 0),
                               "duration_ms": result.inference_seconds * 1000, "queue_wait_ms": wait_ms}
                 if not self.closed and not self.paused and utterance.epoch == state.epoch:
+                    await self._promote_completed_preview(job, result.words)
                     words = [word for word in result.words if word.end > state.final_through]
-                    if job.final:
-                        final = utterance.agreement.finish(words)
-                        await self._text(utterance, final, True, job=job)
+                    if job.preview_only:
+                        await self._text(utterance, words, False, job=job)
+                    elif job.final:
+                        await self._finish_final_batch(state, job, words)
                     else:
-                        if words:
-                            utterance.live_passes += 1
                         stable, pending = utterance.agreement.update(words)
                         if stable:
                             await self._text(utterance, stable, True, job=job)
                         await self._text(utterance, pending, False, job=job)
-                    state.final_through = max(state.final_through, utterance.agreement.committed_through)
-                    trim = max(state.buffer.start, utterance.agreement.committed_through - round(self.settings.overlap_seconds * 16000))
-                    trimmed = max(0, min(trim, state.buffer.end) - state.buffer.start)
-                    state.buffer.trim(trim)
-                    self.diagnostics.record("buffer_committed_trim", job.source, trimmed)
+                        if not self.paused and not self.closed:
+                            self._advance_empty_preview(state, job, words)
+                    if not job.preview_only:
+                        state.final_through = max(state.final_through, utterance.agreement.committed_through)
+                        trim = max(state.buffer.start, state.final_through - round(self.settings.overlap_seconds * 16000))
+                        trimmed = max(0, min(trim, state.buffer.end) - state.buffer.start)
+                        state.buffer.trim(trim)
+                        self.diagnostics.record("buffer_committed_trim", job.source, trimmed)
                     await self.status("listening", metrics={"source": job.source,
                         "inferenceMs": result.inference_seconds * 1000, "queueWaitMs": wait_ms,
                         "queueDepth": self.queue.depth, "droppedSamples": 0})
@@ -589,7 +876,7 @@ class StreamingPipeline:
 
     def _retire_coverage(self, state):
         starts = [state.buffer.start]
-        starts.extend(job.start for job in self.queue.pending[state.source])
+        starts.extend(self.queue.retained_starts(state.source))
         if self.current_job is not None and self.current_job.source == state.source:
             starts.append(self.current_job.start)
         state.accounting.retire(min(starts))
@@ -671,6 +958,9 @@ class StreamingPipeline:
             return
         self.closed = True
         self.ready = False
+        if self.lag_monitor:
+            self.lag_monitor.cancel()
+            await asyncio.gather(self.lag_monitor, return_exceptions=True)
         for state in self.sources.values():
             self._discard_inbox(state, "shutdown")
             if state.consumer:
@@ -685,6 +975,7 @@ class StreamingPipeline:
             await asyncio.gather(self.worker, return_exceptions=True)
         await asyncio.to_thread(self.executor.shutdown, wait=True, cancel_futures=True)
         await asyncio.to_thread(self.vad_executor.shutdown, wait=True, cancel_futures=True)
+        await self.final_spool.close()
         self.current_job = None
         self.busy = False
         for state in self.sources.values():

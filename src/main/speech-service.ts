@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { resolveSpeechLanguage } from './speech-language'
 import { app, ipcMain } from 'electron'
 import type { BrowserWindow } from 'electron'
 import { ipcChannels } from '../shared/ipc-channels'
@@ -22,14 +23,34 @@ export class SpeechService {
   private shuttingDown = false
   private listeners = new Set<(event: SpeechServiceEvent) => void>()
   private latestStatus?: SidecarStatus
+  private readonly startupTuning: { hotwords: string; cpuThreads: string; beamSize: string;
+    intervalSeconds: string; windowSeconds: string; encoderContextSeconds: string; vadThreshold: string; vadRelease: string }
 
   constructor(runtime: SidecarRuntime, window: SpeechWindow,
-    private readonly model = 'base.en', private readonly language = 'en') {
+    private readonly model = 'base.en', private readonly language: string | null = 'en') {
     this.target = window
+    const environment = { ...process.env, ...runtime.env }
+    this.startupTuning = {
+      hotwords: (environment.VINXA_SPEECH_HOTWORDS ?? '').replace(/\s+/g, ' ').trim(),
+      cpuThreads: environment.VINXA_CPU_THREADS ?? '4', beamSize: environment.VINXA_BEAM_SIZE ?? '1',
+      intervalSeconds: environment.VINXA_STREAM_INTERVAL_SECONDS ?? '1',
+      windowSeconds: environment.VINXA_STREAM_WINDOW_SECONDS ?? '6',
+      encoderContextSeconds: environment.VINXA_ENCODER_CONTEXT_SECONDS ?? '6',
+      vadThreshold: environment.VINXA_VAD_THRESHOLD ?? '0.5', vadRelease: environment.VINXA_VAD_RELEASE ?? '0.35'
+    }
     const send = (channel: string, payload: unknown): void => {
       if (!this.target.isDestroyed()) this.target.webContents.send(channel, payload)
     }
-    this.manager = new SidecarManager({ runtime, keepWarm: true, protocolVersion: 2,
+    const speechRuntime: SidecarRuntime = { ...runtime, env: { ...runtime.env,
+      VINXA_SPEECH_HOTWORDS: this.startupTuning.hotwords,
+      VINXA_CPU_THREADS: this.startupTuning.cpuThreads, VINXA_BEAM_SIZE: this.startupTuning.beamSize,
+      VINXA_STREAM_INTERVAL_SECONDS: this.startupTuning.intervalSeconds,
+      VINXA_STREAM_WINDOW_SECONDS: this.startupTuning.windowSeconds,
+      VINXA_ENCODER_CONTEXT_SECONDS: this.startupTuning.encoderContextSeconds,
+      VINXA_VAD_THRESHOLD: this.startupTuning.vadThreshold, VINXA_VAD_RELEASE: this.startupTuning.vadRelease
+    } }
+    // Keep the displayed configuration and restarted child processes aligned.
+    this.manager = new SidecarManager({ runtime: speechRuntime, keepWarm: true, protocolVersion: 2,
       onTranscript: (segment) => {
         if (this.bridge?.permitsTranscript(segment)) {
           send(ipcChannels.transcriptSegment, segment)
@@ -46,7 +67,11 @@ export class SpeechService {
   }
 
   get selectedModel(): string { return this.model }
-  get selectedLanguage(): string { return this.language }
+  get selectedLanguage(): string | null { return this.language }
+  get configuration() {
+    return { ...this.startupTuning, model: this.model,
+      language: this.language === 'en-hi' ? 'hinglish' : this.language ?? 'auto', ready: this.manager.ready }
+  }
 
   subscribe(listener: (event: SpeechServiceEvent) => void): () => void {
     this.listeners.add(listener)
@@ -126,7 +151,7 @@ export async function initializeAppSpeech(window: BrowserWindow, preference = 'd
       runtime.env = { ...runtime.env, VINXA_SPEECH_MODEL_PATH: path }
     }
     appSpeech = new SpeechService(runtime, window, model,
-      process.env.VINXA_SPEECH_LANGUAGE ?? 'en')
+      resolveSpeechLanguage(model, process.env.VINXA_SPEECH_LANGUAGE ?? 'en'))
     setWarmBridgeFactory((owner, target) => appSpeech!.createBridge(owner, target))
     await appSpeech.initialize()
   } catch {

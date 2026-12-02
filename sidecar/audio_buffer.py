@@ -43,5 +43,18 @@ class AudioBuffer:
         end = self.end if end is None else min(self.end, end)
         if end <= start:
             return np.empty(0, dtype=np.float32), start
-        data = np.concatenate(tuple(self.chunks))
-        return data[start - self.start:end - self.start].copy(), start
+        # Copy only the requested window, not the entire retained ring on every
+        # scheduling tick. Return independent memory for the inference thread.
+        output = np.empty(end - start, dtype=np.float32)
+        cursor, written = self.start, 0
+        for chunk in self.chunks:
+            chunk_end = cursor + len(chunk)
+            if chunk_end > start and cursor < end:
+                left, right = max(start, cursor) - cursor, min(end, chunk_end) - cursor
+                count = right - left
+                output[written:written + count] = chunk[left:right]
+                written += count
+            cursor = chunk_end
+            if cursor >= end:
+                break
+        return output, start
