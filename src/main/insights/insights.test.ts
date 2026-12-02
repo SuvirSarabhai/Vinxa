@@ -5,10 +5,10 @@ import { generateNotes } from './service'
 import { transcriptChunks } from './chunking'
 import type { NotesProvider, NotesRequest } from '../../shared/meetings'
 import type { TranscriptSegment } from '../../shared/contracts'
-const insights = { summary: 'A review was agreed.', summarySourceId: '1', decisions: [{ sourceId: '1', text: 'Review tomorrow', atMs: 2000 }],
-  actionItems: [{ sourceId: '1', task: 'Review', owner: null, due: null, status: 'pending' }] }
+const insights = { summary: 'The plan was approved for review.', summarySourceId: '1', decisions: [{ sourceId: '1', text: 'Approve the plan for review', atMs: 2000 }],
+  actionItems: [{ sourceId: '1', task: 'Review the plan', owner: null, due: null, status: 'pending' }] }
 const segment: TranscriptSegment = { id: 'a', meetingId: 'meeting', source: 'mic', speakerId: 'you',
-  text: 'I will review the plan.', startMs: 2000, endMs: 3000, isFinal: true }
+  text: 'We approved the plan. I will review the plan.', startMs: 2000, endMs: 3000, isFinal: true }
 function provider(content = JSON.stringify(insights)) {
   return { name: 'mock', model: 'mock', available: vi.fn(async () => ({ available: true })),
     generate: vi.fn(async (_request: NotesRequest) => ({ content, metrics: { durationMs: 1 } })) } satisfies NotesProvider
@@ -27,7 +27,7 @@ describe('notes providers (mock HTTP)', () => {
     const body = JSON.parse(String(fetcher.mock.calls.at(-1)![1]!.body))
     expect(body.format.type).toBe('object')
     expect(body.stream).toBe(false)
-    expect(body.options.num_predict).toBe(1024)
+    expect(body.options.num_predict).toBe(4096)
     expect(body.format.properties.decisions.items.required).not.toContain('atMs')
     expect(fetcher.mock.calls.every(call => String(call[0]).startsWith('http://127.0.0.1:11434/'))).toBe(true)
   })
@@ -90,6 +90,47 @@ describe('notes providers (mock HTTP)', () => {
   })
 })
 describe('notes pipeline (mock model)', () => {
+  it('generates only the requested summary with a smaller response schema',async()=>{
+    const model=provider(JSON.stringify({summary:'The plan was approved for review.',summarySourceId:'1'}))
+    const result=await generateNotes(model,[segment],6000,undefined,'en',undefined,'summary')
+    expect(result.status).toBe('completed')
+    expect(result.insights).toEqual({summary:'The plan was approved for review.',decisions:[],actionItems:[]})
+    expect(result.sources?.summary).toBe(segment.id)
+    expect(Object.keys(model.generate.mock.calls[0][0].responseSchema!.properties as Record<string,unknown>)).toEqual(['summary','summarySourceId'])
+    expect(model.generate.mock.calls[0][0].prompt).toContain('concise factual meeting summary')
+  })
+  it('generates only detailed discussion notes without requesting decisions or actions',async()=>{
+    const transcript=[{...segment,text:'The plan has two unresolved API issues. We approved the plan. I will review the plan.'}]
+    const model=provider(JSON.stringify({notes:[{title:'API issues',bullets:[{text:'The plan has two unresolved API issues.',sourceIds:['1']}]}]}))
+    const result=await generateNotes(model,transcript,6000,undefined,'en',undefined,'notes')
+    expect(result.status).toBe('completed')
+    expect(result.insights?.notes?.[0].bullets[0].text).toBe('The plan has two unresolved API issues.')
+    expect(result.insights?.decisions).toEqual([])
+    expect(result.insights?.actionItems).toEqual([])
+    expect(Object.keys(model.generate.mock.calls[0][0].responseSchema!.properties as Record<string,unknown>)).toEqual(['notes'])
+  })
+  it('limits decision and action regeneration to the selected field',async()=>{
+    for(const [section,content,field] of [
+      ['decisions',{decisions:[{text:'Approve the plan for review',sourceId:'1'}]},'decisions'],
+      ['actions',{actionItems:[{task:'Review the plan',owner:null,due:null,status:'pending',sourceId:'1'}]},'actionItems']
+    ] as const){
+      const model=provider(JSON.stringify(content))
+      const result=await generateNotes(model,[segment],6000,undefined,'en',undefined,section)
+      expect(result.status).toBe('completed')
+      expect(Object.keys(model.generate.mock.calls[0][0].responseSchema!.properties as Record<string,unknown>)).toEqual([field])
+      expect(result.insights?.[field]).toHaveLength(1)
+    }
+  })
+  it('uses one model call when the complete short meeting fits a larger chunk',async()=>{
+    const transcript=[{...segment,text:'API latency was discussed. '+'a'.repeat(1400)},
+      {...segment,id:'b',startMs:40000,endMs:41000,text:'The release plan was discussed. '+'b'.repeat(1400)}]
+    const makeModel=()=>{const model=provider();model.generate.mockImplementation(async request=>({content:JSON.stringify({summary:'The API and release plan were discussed.',summarySourceId:request.allowedSourceIds![0]}),metrics:{durationMs:1}}));return model}
+    const small=makeModel(),large=makeModel()
+    expect((await generateNotes(small,transcript,3000,undefined,'en',undefined,'summary')).status).toBe('completed')
+    expect((await generateNotes(large,transcript,6000,undefined,'en',undefined,'summary')).status).toBe('completed')
+    expect(small.generate).toHaveBeenCalledTimes(3)
+    expect(large.generate).toHaveBeenCalledOnce()
+  })
   it('returns pending when no provider is available', async () => {
     const model = provider(); model.available.mockResolvedValue({ available: false })
     expect((await generateNotes(model, [segment], 6000)).status).toBe('pending')
@@ -115,12 +156,22 @@ describe('notes pipeline (mock model)', () => {
     expect(model.generate).toHaveBeenCalledTimes(2)
   })
   it('derives missing local decision timestamps from verified evidence without an extra model call', async () => {
-    const model = provider(JSON.stringify({ ...insights, decisions: [{ text: 'Review tomorrow', sourceId: '1' }] }))
+    const model = provider(JSON.stringify({ ...insights, decisions: [{ text: 'Approve the plan for review', sourceId: '1' }] }))
     const result = await generateNotes(model, [segment], 6000)
     expect(result.status).toBe('completed')
     expect(result.insights?.decisions[0].atMs).toBe(segment.startMs)
     expect(result.sources?.decisions).toEqual([segment.id])
     expect(model.generate).toHaveBeenCalledOnce()
+  })
+  it('cleans transcript artifacts before returning generated content for storage', async () => {
+    const content={...insights,notes:[{title:'[00:00:02] Plan',bullets:[{text:'Speaker 1 said the plan had two open issues. View in transcript.',sourceIds:['1']}]}],
+      decisions:[{text:'[00:00:02] Speaker 1 said approve the plan.',sourceId:'1',atMs:2000}],
+      actionItems:[{task:'Speaker 1 said review the plan. View in transcript.',owner:null,due:null,status:'pending',sourceId:'1'}]}
+    const result=await generateNotes(provider(JSON.stringify(content)),[{...segment,text:'The plan had two open issues. We approved the plan. I will review the plan.'}],6000)
+    expect(result.status).toBe('completed')
+    expect(result.insights?.notes?.[0]).toMatchObject({title:'Plan',bullets:[{text:'the plan had two open issues.'}]})
+    expect(result.insights?.decisions[0].text).toBe('approve the plan.')
+    expect(result.insights?.actionItems[0].task).toBe('Review the plan.')
   })
   it('rejects missing timestamps attached to unknown evidence references', async () => {
     const model = provider(JSON.stringify({ ...insights, decisions: [{ text: 'Unsupported', sourceId: 'unknown' }] }))
@@ -195,6 +246,11 @@ describe('notes pipeline (mock model)', () => {
     expect(JSON.parse(chunks[0])).toMatchObject({ startMs: 2000, source: 'mic', speaker: 'You' })
     expect(JSON.parse(chunks[1])).toMatchObject({ startMs: 6000, speaker: 'Remote' })
   })
+  it('uses saved diarization names in notes evidence', () => {
+    const named={...segment,speakerId:'spk-person',source:'system' as const}
+    const chunks=transcriptChunks([named],6000,{mic:'You',system:'Remote','spk-person':'Navya'})
+    expect(JSON.parse(chunks[0])).toMatchObject({speaker:'Navya',source:'system'})
+  })
   it('keeps the final chunk and consolidates long transcripts with deduplication', async () => {
     const model = provider()
     for (const id of ['1', '2', '3']) model.generate.mockResolvedValueOnce({
@@ -208,5 +264,52 @@ describe('notes pipeline (mock model)', () => {
     ])
     expect(result.metrics.filter(m => m.phase.startsWith('chunk'))).toHaveLength(3)
     expect(result.insights?.actionItems[0].owner).toBeNull()
+  })
+  it('retains beginning, middle and ending topics with decisions and assigned actions', async () => {
+    const transcript=[
+      {...segment,id:'begin',text:'The API latency is 240 ms. Maybe we could add a cache.',startMs:0,endMs:1000},
+      {...segment,id:'middle',text:'We compared PostgreSQL 17 with MySQL because query plans were unstable. We approved PostgreSQL 17 for the backend.',startMs:40000,endMs:41000},
+      {...segment,id:'end',text:'Rahul will complete the backend migration by Friday. Existing schema compatibility needs review.',startMs:80000,endMs:81000}
+    ]
+    const note=(id:string,title:string,text:string)=>({title,bullets:[{text,sourceIds:[id]}]})
+    const begin={summary:'API latency was discussed.',summarySourceId:'1',notes:[note('1','API performance','API latency is 240 ms; a cache was suggested but not approved.')],decisions:[],actionItems:[]}
+    const middle={summary:'The backend database was selected.',summarySourceId:'2',notes:[note('2','Backend','The PostgreSQL 17 and MySQL comparison focused on unstable query plans.')],decisions:[{text:'Use PostgreSQL 17 for the backend',sourceId:'2',atMs:40000}],actionItems:[]}
+    const end={summary:'The migration work was assigned.',summarySourceId:'3',notes:[note('3','Migration','Existing schema compatibility needs review before the backend migration.')],decisions:[],actionItems:[{task:'Complete the backend migration',owner:'Rahul',due:'Friday',status:'pending',sourceId:'3'}]}
+    const first={...middle,summary:'The API and backend were discussed.',summarySourceId:'1',notes:[...begin.notes,...middle.notes]}
+    const final={...first,notes:[...first.notes,...end.notes],actionItems:end.actionItems}
+    const model=provider()
+    for(const value of [begin,middle,end,first,final]) model.generate.mockResolvedValueOnce({content:JSON.stringify(value),metrics:{durationMs:1}})
+    const original=structuredClone(transcript)
+    const result=await generateNotes(model,transcript,50)
+    expect(result.status).toBe('completed')
+    expect(result.insights?.notes?.map(n=>n.title)).toEqual(['API performance','Backend','Migration'])
+    expect(result.insights?.decisions).toHaveLength(1)
+    expect(result.insights?.actionItems).toMatchObject([{owner:'Rahul',due:'Friday'}])
+    expect(transcript).toEqual(original)
+    expect(model.generate).toHaveBeenCalledTimes(5)
+  })
+  it('consolidates discussion after removing a decision-only note from an earlier chunk',async()=>{
+    const transcript=[segment,{...segment,id:'b',text:'The API schema has two unresolved compatibility issues.',startMs:40000,endMs:41000}]
+    const decision={text:'Approve the plan for review',sourceId:'1',atMs:2000}
+    const context={title:'API compatibility',bullets:[{text:'Two API schema compatibility issues remain unresolved.',sourceIds:['2']}]}
+    const first={summary:'The plan was approved.',summarySourceId:'1',notes:[{title:'Plan',bullets:[{text:'The plan was approved.',sourceIds:['1']}]}],decisions:[decision],actionItems:[]}
+    const second={summary:'API compatibility was discussed.',summarySourceId:'2',notes:[context],decisions:[],actionItems:[]}
+    const consolidated={...first,notes:[context]}
+    const model=provider()
+    for(const value of [first,second,consolidated])model.generate.mockResolvedValueOnce({content:JSON.stringify(value),metrics:{durationMs:1}})
+    const result=await generateNotes(model,transcript,50)
+    expect(result.status).toBe('completed')
+    expect(result.insights?.notes?.map(note=>note.title)).toEqual(['API compatibility'])
+    expect(result.insights?.decisions).toHaveLength(1)
+    expect(model.generate).toHaveBeenCalledTimes(3)
+  })
+  it('restores an omitted validated discussion point without another model request', async () => {
+    const model=provider()
+    const note=(sourceId:string,text:string)=>({...insights,summarySourceId:sourceId,decisions:[],actionItems:[],notes:[{title:'Topic',bullets:[{text,sourceIds:[sourceId]}]}]})
+    for(const value of [note('1','The plan was approved.'),note('2','The plan will be reviewed.'),note('1','The plan was approved.')]) model.generate.mockResolvedValueOnce({content:JSON.stringify(value),metrics:{durationMs:1}})
+    const result=await generateNotes(model,[segment,{...segment,id:'b',startMs:40000,endMs:41000}],50)
+    expect(result.status).toBe('completed')
+    expect(result.insights?.notes?.[0].bullets.map(b=>b.text)).toEqual(['The plan was approved.','The plan will be reviewed.'])
+    expect(model.generate).toHaveBeenCalledTimes(3)
   })
 })

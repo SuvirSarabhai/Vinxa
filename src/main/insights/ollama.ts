@@ -32,11 +32,11 @@ export class OllamaNotesProvider implements NotesProvider {
     const availability = await this.available(request.signal)
     if (!availability.available) throw new ProviderUnavailable(availability.message)
     const started = performance.now()
-    const format = z.toJSONSchema(notesResponseSchema(true, request.allowedSourceIds))
+    const format = request.responseSchema ?? z.toJSONSchema(notesResponseSchema(true, request.allowedSourceIds))
     const result = responseSchema.parse(await requestJson(this.fetcher, 'http://127.0.0.1:11434/api/chat', {
       method: 'POST', signal: request.signal, headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ model: this.model, stream: false, think: false, keep_alive: '5m',
-        format, options: { temperature: 0, num_predict: 1024 },
+        format, options: { temperature: 0, num_predict: 4096 },
         messages: [{ role: 'system', content: 'Return only the JSON required by the output schema. Use exact supporting transcript reference strings. Do not output atMs: the app assigns decision timestamps from those references. Keep notes concise; never invent missing evidence.\nRESPONSE SCHEMA\n' + JSON.stringify(format) },
           { role: 'user', content: request.prompt }] })
     }, this.timeoutMs))

@@ -7,6 +7,7 @@ import type { MeetingStore } from '../db/repository'
 import { managedFiles } from '../managed-files'
 import { assertMeetingIdle } from '../delete-meeting'
 import { resolveSidecarRuntime } from '../sidecar-manager'
+import { refineSpeakers } from '../diarization/refine'
 
 export const turnsSchema = z.array(z.object({ startMs: z.number().int().nonnegative(), endMs: z.number().int().nonnegative(),
   speaker: z.number().int().min(0).max(100) }).refine(v => v.endMs > v.startMs)).max(20000)
@@ -34,6 +35,9 @@ export function speakerAssignments(segments: TranscriptSegment[], turns: z.infer
 }
 export async function clusterMeeting(store: MeetingStore, id: string, signal?: AbortSignal): Promise<number> {
   assertMeetingIdle(store, id)
+  if(store.db.prepare('SELECT 1 FROM diarization_sessions WHERE meetingId=?').get(id)){
+    return refineSpeakers(store,id,process.env.VINXA_SIDECAR_SOURCE || app.getAppPath(),signal)
+  }
   if (store.db.prepare("SELECT 1 FROM meetings WHERE recordingStatus IN ('recording','paused','stopping','processing')").get()) {
     throw new Error('Stop the active recording before clustering speakers so it does not slow live transcription.')
   }

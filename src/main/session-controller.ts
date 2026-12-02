@@ -128,6 +128,8 @@ export class SessionController {
         this.current.config = validated
         this.current.sessionId = sessionId
         this.current.segments = []
+        this.current.speakerAssignments = {}
+        this.current.voiceSpeakers = []
         this.current.pauses = []
         this.current.levels = { mic: null, system: null }
         this.current.notice = this.backend.mode === 'demo' ? 'Playing a short written sample. Stop ends the demo session.' : 'Recording locally.'
@@ -139,6 +141,12 @@ export class SessionController {
         this.transition('recording')
         try {
           await this.backend.start(validated, sessionId, {
+            speakerAssignments: (updates, speakers) => {
+              if (!this.isCurrent(generation)) return
+              this.current.speakerAssignments = { ...this.current.speakerAssignments, ...updates }
+              this.current.voiceSpeakers = speakers
+              this.publish()
+            },
             transcript: (segment) => this.receiveSegment(generation, segment),
             levels: (mic, system) => {
               if (!this.isCurrent(generation) || this.current.state !== 'recording') return

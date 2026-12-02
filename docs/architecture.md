@@ -53,9 +53,17 @@ shutdown; SQLite closes after pending tools and notes jobs drain.
 Bookmarks use the same monotonic session origin as capture. They live in an
 additive database migration and are included in exports. Search and exports
 resolve derived Remote 1…n labels without modifying original finalized text.
-Ask Vinxa performs local FTS retrieval and returns exact excerpts with original
-meeting, speaker and timestamp metadata; it does not synthesize unsupported
-answers. Lexical matching has no semantic or cross-language recall guarantee.
+Ask Vinxa retrieves evidence through local FTS, scoped to one or all meetings,
+and uses the selected notes provider for schema-validated Markdown answers.
+It includes the last three turns for follow-up context and resolves model
+reference IDs to original meeting, speaker, segment and timestamp metadata.
+Unknown references and answers without citations are rejected; unavailable
+providers return labelled exact excerpts. No tools or URL fetching are exposed
+to the model. Raw HTML/images are blocked, and external links require native
+confirmation. Lexical matching has no semantic or cross-language recall
+guarantee; model factuality still requires annotated evaluation. See
+[meeting intelligence](meeting-intelligence.md) for edit/version storage,
+generation boundaries and validation.
 
 The default network policy blocks external requests. Local speech, Ollama and
 the mock CRM are loopback services. The mock connector additionally restricts

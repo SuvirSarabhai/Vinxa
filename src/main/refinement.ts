@@ -2,6 +2,7 @@ import { z } from 'zod'
 import type { MeetingStore } from './db/repository'
 import type { TranscriptSegment } from '../shared/contracts'
 import { managedFiles } from './managed-files'
+import { DiarizationStore } from './diarization/store'
 
 export const refinementConfigSchema = z.object({ language: z.enum(['en', 'hi', 'en-hi']).nullable(),
   hotwords: z.string().max(200).refine(v => !v.includes('\0')) })
@@ -111,7 +112,12 @@ export class MeetingRefinement {
         this.store.db.prepare('DELETE FROM transcript_segments WHERE meetingId=?').run(id)
         const insert = this.store.db.prepare(`INSERT INTO transcript_segments
           (id,meetingId,source,speakerId,text,startMs,endMs,isFinal) VALUES (@id,@meetingId,@source,@speakerId,@text,@startMs,@endMs,1)`)
-        for (const row of replacement) insert.run({ ...row, isFinal: 1 })
+        const diarization = new DiarizationStore(this.store, id)
+        this.store.db.prepare('DELETE FROM speaker_edits WHERE meetingId=?').run(id)
+        for (const row of replacement) {
+          insert.run({ ...row, isFinal: 1 })
+          diarization.assign(row)
+        }
         this.store.db.prepare('UPDATE meetings SET updatedAt=? WHERE id=?').run(Date.now(), id)
         this.state(id, 'completed', 'Small refinement saved. Notes and exports use the refined transcript; the original live transcript is retained locally.')
       })()

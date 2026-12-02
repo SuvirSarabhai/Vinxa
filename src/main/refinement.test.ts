@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { MeetingStore } from './db/repository'
+import { DiarizationStore } from './diarization/store'
 import { MeetingRefinement, RefinementError } from './refinement'
 import type { RefinementRunner } from './refinement'
 import { MeetingNotesService } from './insights/meeting-notes'
@@ -50,6 +51,9 @@ function notesFor(store: MeetingStore, refinement: MeetingRefinement, checked = 
 
 it('atomically saves small output before notes, preserves original text and names, and updates search', async () => {
   const { store, id } = fixture()
+  const diarization = new DiarizationStore(store, id)
+  diarization.start('isolated')
+  diarization.assign(store.transcript(id)[0])
   store.renameSpeaker(id, 'mic', 'Suvir')
   const runner = vi.fn<RefinementRunner>().mockResolvedValue(output())
   const refinement = new MeetingRefinement(store, runner, () => {})
@@ -62,6 +66,7 @@ it('atomically saves small output before notes, preserves original text and name
   expect(sawRefined).toBe(true)
   expect(store.get(id).refinement?.status).toBe('completed')
   expect(store.get(id).speakers.mic).toBe('Suvir')
+  expect(store.get(id).diarization?.assignments['refined-mic-0']).toMatchObject({ speakerId: 'you', status: 'confirmed' })
   expect(store.get(id).insights?.summary).toBe('Approved')
   expect(store.db.prepare('SELECT originalTranscript FROM meeting_refinements WHERE meetingId=?').get(id)).toEqual({ originalTranscript: expect.stringContaining('Live name') })
   expect(store.db.prepare("SELECT text FROM transcript_fts WHERE transcript_fts MATCH 'Navya'").get()).toEqual({ text: 'Navya approved the plan' })

@@ -36,6 +36,11 @@ export function NotesSettings() {
         <option value="base.en">Base English</option><option value="base">Base multilingual (lighter)</option><option value="small">Small multilingual</option>
       </select></label>
       <p className="field-help">Select an installed speech model. Save, then quit Vinxa from the tray and reopen it to apply.</p>
+      <label className="field">Notes language<select aria-label="Notes language" value={settings.notesLanguage} disabled={!loaded || busy}
+        onChange={event => setSettings({...settings, notesLanguage: notesSettingsSchema.shape.notesLanguage.parse(event.target.value)})}>
+        <option value="en">English</option><option value="hi">Hindi</option><option value="original">Original meeting language</option>
+      </select></label>
+      <p className="field-help">Names, technical terms and quoted phrases are kept as spoken.</p>
       <label className="field">Notes provider<select aria-label="Notes provider" value={settings.provider} disabled={!loaded || busy}
         onChange={event => setSettings({ ...settings, provider: event.target.value === 'openai' ? 'openai' : 'ollama' })}>
         <option value="ollama">Ollama · local-only</option><option value="openai">OpenAI · opt-in cloud notes</option>
@@ -45,7 +50,7 @@ export function NotesSettings() {
       <p className="field-help">Ollama runs at 127.0.0.1 on port 11434. If the service or model is missing, notes stay pending.</p>
       <label className="check"><input type="checkbox" checked={settings.cloudEnabled} disabled={!loaded || busy}
         onChange={event => setSettings({ ...settings, cloudEnabled: event.target.checked })} />
-        I explicitly allow meeting transcript text to be sent to OpenAI for notes when OpenAI is selected.</label>
+        I explicitly allow selected meeting transcript text and my questions to be sent to OpenAI for notes and Ask Vinxa when OpenAI is selected.</label>
       <p className="field-help">Audio stays on this laptop. Local-only mode uses Ollama. OpenAI notes require both this consent and OpenAI as the selected provider.</p>
       <label className="field">OpenAI model<input aria-label="OpenAI model" value={settings.openaiModel} disabled={!loaded || busy}
         onChange={event => setSettings({ ...settings, openaiModel: event.target.value })} /></label>

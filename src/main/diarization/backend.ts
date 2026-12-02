@@ -1,0 +1,78 @@
+import type { RecordingBackend, BackendEvents } from '../../shared/phase2'
+import type { TranscriptSegment } from '../../shared/contracts'
+import type { Attribution, SpeakerTurn } from '../../shared/diarization'
+import type { MeetingStore } from '../db/repository'
+import { DiarizationStore } from './store'
+import { unknown } from './registry'
+import { DiarizationWorker, diarizationRuntime, type AudioWindow, type Evidence, type WorkerPort } from './worker'
+
+type Factory=(receive:(window:AudioWindow,evidence:Evidence)=>void,status:(message:string)=>void)=>WorkerPort
+/** Wraps only the existing recording callbacks; the STT backend is untouched. */
+export function withDiarization(backend:RecordingBackend,store:MeetingStore,changed:()=>void,root:string,
+  factory:Factory=(receive,status)=>new DiarizationWorker(()=>diarizationRuntime(root,process.resourcesPath),receive,status)) {
+  let worker:WorkerPort|undefined, data:DiarizationStore|undefined, callbacks:BackendEvents|undefined
+  let session:string|undefined, shared=false
+  const buffers=new Map<'mic'|'system',{start:number;end:number;parts:Buffer[];bytes:number}>()
+  const partials=new Map<string,TranscriptSegment>()
+  function publish(updates:Record<string,Attribution>):void {
+    if(!data)return
+    const speakers=data.registry().speakers.map(({centroid:_c,observations:_o,...s})=>s)
+    callbacks?.speakerAssignments?.(updates,speakers)
+  }
+  const flush=(source:'mic'|'system')=>{
+    const b=buffers.get(source);buffers.delete(source)
+    if(b?.bytes)worker?.offer({source,startSample:b.start,pcm:Buffer.concat(b.parts,b.bytes),queuedAt:performance.now()})
+  }
+  const wrapped:RecordingBackend={
+    mode:backend.mode,bindOwner:o=>backend.bindOwner?.(o),onEngine:l=>backend.onEngine?.(l)??(()=>{}),
+    async start(config,id,events,epoch){
+      session=id;callbacks=events;shared=config.microphoneMode==='shared';buffers.clear();partials.clear()
+      data=new DiarizationStore(store,id);data.start(shared?'shared':'isolated')
+      const current=data
+      worker=(config.systemAudioEnabled || (config.microphoneEnabled && shared)) ? factory((window,e)=>{
+        if(session!==id||data!==current)return
+        try{
+          const registry=current.registry()
+          const attribution=e.embedding?registry.assign(e.embedding,window.source,e.speechMs):{...unknown}
+          const spans=e.spans.filter(([a,b])=>b>a && b<=window.pcm.length/2)
+          const turns:SpeakerTurn[]=spans.map(([a,b])=>({...attribution,source:window.source,startMs:Math.floor((window.startSample+a)/16),endMs:Math.floor((window.startSample+b)/16)}))
+          const updates=current.evidence(turns,registry)
+          for(const segment of partials.values())updates[segment.id]=current.attribution(segment)
+          publish(updates);changed()
+        }catch{current.message('Speaker labels could not be updated. Recording and transcription continue.');changed()}
+      },message=>{if(session===id){current.message(message);events.notice(message);changed()}}) : undefined
+      if(!worker)current.message('Personal microphone is labelled You; individual speaker inference is not needed.')
+      try{await backend.start(config,id,{
+        ...events,
+        audioFrame(source,pcm,metadata){
+          // Begin the original durable write before doing bounded copy work.
+          const saved=events.audioFrame?.(source,pcm,metadata)
+          if(source==='system'||shared){
+            let b=buffers.get(source)
+            if(b && b.end!==metadata.startSample){flush(source);b=undefined}
+            if(!b){b={start:metadata.startSample,end:metadata.startSample,parts:[],bytes:0};buffers.set(source,b)}
+            b.parts.push(Buffer.from(pcm));b.bytes+=pcm.length;b.end=metadata.startSample+pcm.length/2
+            if(b.bytes>=64000)flush(source)
+          }
+          return saved??Promise.resolve()
+        },
+        sourceEnded(source,padding){
+          const b=buffers.get(source)
+          if(b && padding){const pcm=Buffer.concat(b.parts,b.bytes);b.parts=[pcm.subarray(0,Math.max(0,pcm.length-padding*2))];b.bytes=b.parts[0].length}
+          flush(source);return events.sourceEnded?.(source,padding)??Promise.resolve()
+        },
+        transcript(segment){
+          events.transcript(segment) // Preserve exact text, timestamps and final handling.
+          try{
+            if(segment.isFinal){partials.delete(segment.id);if(segment.text.trim())publish({[segment.id]:current.assign(segment)})}
+            else {if(partials.size>=8)partials.delete(partials.keys().next().value!);partials.set(segment.id,segment);publish({[segment.id]:current.attribution(segment)})}
+          }catch{current.message('Some speaker labels are unavailable; transcript is retained.')}
+        }
+      },epoch)}catch(error){await worker?.close();worker=undefined;session=undefined;throw error}
+    },
+    pause:()=>backend.pause(),resume:()=>backend.resume(),selectMicrophone:device=>backend.selectMicrophone?.(device)??Promise.reject(new Error('Microphone selection unavailable')),
+    async stop(){try{await backend.stop()}finally{flush('mic');flush('system');await worker?.close();worker=undefined;session=undefined;buffers.clear();partials.clear()}},
+    dispose(){void worker?.close();backend.dispose?.()}
+  }
+  return {backend:wrapped, refresh(id:string){if(data?.id===id){publish(data.view().assignments)}}}
+}

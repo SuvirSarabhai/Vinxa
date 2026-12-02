@@ -18,6 +18,31 @@ function open(folder = mkdtempSync(join(tmpdir(), 'vinxa-db-'))) {
 const config = { title: 'Review', microphoneEnabled: true, systemAudioEnabled: true, microphoneDeviceId: null }
 afterEach(() => { for (const s of stores.splice(0)) if (s.db.open) s.close(); for (const f of folders.splice(0)) rmSync(f, { recursive: true, force: true }) })
 describe('SQLite meeting repository (real SQLite)', () => {
+  it('upgrades a database that used main branch migration 6 without losing refinement jobs', () => {
+    const folder = mkdtempSync(join(tmpdir(), 'vinxa-merge-migration-')); folders.push(folder)
+    const db = new Database(join(folder, 'meetings.sqlite3'))
+    db.exec('CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,appliedAt INTEGER NOT NULL)')
+    for (const migration of migrations.slice(0, 5)) {
+      db.exec(migration.sql)
+      db.prepare('INSERT INTO schema_migrations VALUES(?,0)').run(migration.version)
+    }
+    db.exec(`CREATE TABLE meeting_refinements (
+      meetingId TEXT PRIMARY KEY REFERENCES meetings(id) ON DELETE CASCADE,
+      status TEXT NOT NULL CHECK(status IN ('pending','running','completed','failed','skipped')),
+      config TEXT NOT NULL, message TEXT NOT NULL, originalTranscript TEXT, result TEXT
+    )`)
+    db.prepare('INSERT INTO schema_migrations VALUES(6,0)').run()
+    const id = randomUUID()
+    db.prepare("INSERT INTO meetings(id,title,startedAt,recordingStatus,createdAt,updatedAt) VALUES(?,'Existing',0,'completed',0,0)").run(id)
+    db.prepare("INSERT INTO meeting_refinements(meetingId,status,config,message) VALUES(?,'pending','{}','Queued')").run(id)
+    db.close()
+    const upgraded = open(folder)
+    expect(upgraded.get(id).refinement).toEqual({ status: 'pending', message: 'Queued' })
+    expect(upgraded.get(id).intelligence).toBeDefined()
+    expect(upgraded.db.prepare("SELECT name FROM sqlite_master WHERE name='notes_sections'").get()).toBeDefined()
+    expect(upgraded.db.prepare("SELECT name FROM sqlite_master WHERE name='voice_speakers'").get()).toBeDefined()
+    expect(upgraded.db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get()).toEqual({ version: 8 })
+  })
   it('upgrades existing version-one records and rolls back a failed migration', () => {
     const folder = mkdtempSync(join(tmpdir(), 'vinxa-migration-')); folders.push(folder)
     const db = new Database(join(folder,'meetings.sqlite3'))

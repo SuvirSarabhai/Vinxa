@@ -1,0 +1,5 @@
+# Install in a separate environment. Do not upgrade the speech environment.
+sherpa-onnx==1.12.40
+numpy>=1.26,<3
+onnxruntime>=1.19,<2
+psutil>=5.9,<8

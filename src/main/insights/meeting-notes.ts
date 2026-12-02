@@ -4,6 +4,8 @@ import type { NotesProvider } from '../../shared/meetings'
 import { OllamaNotesProvider } from './ollama'
 import { OpenAINotesProvider } from './openai'
 import { generateNotes } from './service'
+import type { RegenerationOptions } from '../../shared/intelligence'
+import { discussionNotes } from '../../shared/notes-format'
 import { RefinementError } from '../refinement'
 
 export class MeetingNotesService {
@@ -21,7 +23,7 @@ export class MeetingNotesService {
     private readonly changed: () => void,
     private readonly providerFactory?: () => NotesProvider,
     private readonly refinement?: { ensure(id: string, signal: AbortSignal): Promise<void> }) {}
-  generate(id: string): Promise<void> {
+  generate(id: string, options: RegenerationOptions = {}): Promise<void> {
     if (this.closing) return Promise.resolve()
     const current = this.running.get(id)
     if (current) return current
@@ -33,7 +35,7 @@ export class MeetingNotesService {
     this.controllers.set(id, controller)
     const operation = this.tail.catch(() => undefined).then(async () => {
       if (controller.signal.aborted) { this.deferForRecording(id); return }
-      await this.run(id, controller.signal)
+      await this.run(id, controller.signal, options)
     }).finally(() => { this.running.delete(id); this.controllers.delete(id) })
     this.tail = operation
     this.running.set(id, operation)
@@ -59,19 +61,27 @@ export class MeetingNotesService {
     await Promise.allSettled(this.running.values())
   }
   isRunning(id?: string): boolean { return id ? this.running.has(id) : this.running.size > 0 }
-  private async run(id: string, signal: AbortSignal): Promise<void> {
+  private async run(id: string, signal: AbortSignal, options: RegenerationOptions): Promise<void> {
     if (!['completed', 'processing'].includes(this.store.meeting(id).recordingStatus)) throw new Error('Finish saving the recording before generating notes.')
     if (this.store.db.prepare("SELECT 1 FROM meetings WHERE recordingStatus IN ('recording','paused','stopping')").get()) {
       throw new Error('Stop the active recording before generating notes. Local AI must not compete with live transcription.')
     }
-    const hasSavedNotes = this.store.get(id).insights !== null
+    const detail=this.store.get(id)
+    const hasSavedNotes = detail.insights !== null
     const retainPrevious = (message: string): void => {
       this.store.notesStatus(id, hasSavedNotes ? 'completed' : 'failed',
         hasSavedNotes ? 'Previous notes retained. Regeneration failed: ' + message : message)
     }
     try {
+      const requested=options.section && options.section!=='all' ? [options.section] : ['summary','notes','decisions','actions'] as const
+      if(!options.replaceEdits && requested.every(section=>detail.intelligence?.origins[section]==='edited')) {
+        this.store.notesStatus(id,'completed','Edited sections kept. Choose Replace edited text to regenerate them.')
+        this.changed()
+        return
+      }
       await this.refinement?.ensure(id, signal)
       signal.throwIfAborted()
+      const sourceDetail = this.store.get(id)
       const settings = this.settings.get()
       const provider = this.providerFactory?.() ?? (settings.provider === 'openai'
         ? new OpenAINotesProvider(settings.openaiModel, () => this.settings.key(),
@@ -80,12 +90,16 @@ export class MeetingNotesService {
         : new OllamaNotesProvider(settings.ollamaModel, settings.timeoutSeconds * 1000))
       this.store.notesStatus(id, 'processing', 'Generating meeting notes.')
       this.changed()
-      const result = await generateNotes(provider, this.store.transcript(id), settings.chunkCharacters, signal)
+      const section=options.section??'all'
+      const result = await generateNotes(provider, sourceDetail.transcript, settings.chunkCharacters, signal, settings.notesLanguage, sourceDetail.speakers,section)
       if (signal.aborted) {
         this.deferForRecording(id)
         return
       }
-      if (result.status === 'completed' && result.insights) this.store.replaceInsights(id, result.insights, provider.name, provider.model, result.sources)
+      if (result.status === 'completed' && result.insights) {
+        if(section==='notes') result.insights.notes=discussionNotes(result.insights.notes ?? [],detail.insights?.decisions.map(item=>item.text) ?? [],detail.actions)
+        this.store.replaceInsights(id, result.insights, provider.name, provider.model, result.sources, options, settings.notesLanguage)
+      }
       else if (hasSavedNotes) retainPrevious(result.message)
       else this.store.notesStatus(id, result.status === 'completed' ? 'failed' : result.status, result.message)
     } catch (error) {

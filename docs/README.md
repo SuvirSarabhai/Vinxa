@@ -1,5 +1,9 @@
 # Project Documentation
 
+[Section 3.4 meeting intelligence and Ask Vinxa](meeting-intelligence.md)
+describes editable notes, citations, review, regeneration, safe answers and
+the annotated quality evaluator.
+
 [Phase 5 setup and acceptance](phase5.md), [architecture](architecture.md), and
 [privacy and consent](privacy-and-consent.md) describe the optional tools and
 their prerequisites. Sidebar navigation opens Tools inside the main workspace;

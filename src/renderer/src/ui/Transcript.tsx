@@ -2,11 +2,13 @@ import { memo, useEffect, useRef } from 'react'
 import type { Phase2Snapshot } from '../../../shared/phase2'
 import { Icon } from './Icon'
 import { timestamp } from './session'
+import { transcriptSpeaker } from '../../../shared/speaker-label'
 
 function TranscriptView({ snapshot }: { snapshot: Phase2Snapshot }) {
   const container = useRef<HTMLDivElement>(null)
   const end = useRef<HTMLDivElement>(null)
   const following = useRef(true)
+  const names={mic:'You',system:'Remote',...Object.fromEntries((snapshot.voiceSpeakers??[]).map(s=>[s.id,s.displayName]))}
   const partialText = snapshot.segments
     .filter((segment) => !segment.isFinal)
     .map((segment) => segment.text)
@@ -31,8 +33,9 @@ function TranscriptView({ snapshot }: { snapshot: Phase2Snapshot }) {
           <div>
             <div className="segment-meta">
               <span className={`speaker ${segment.source}`}>
-                {segment.source === 'mic' ? 'You' : 'Remote'}
+                {transcriptSpeaker({...segment,speakerId:snapshot.speakerAssignments?.[segment.id]?.speakerId ?? (segment.source==='mic' && snapshot.config.microphoneMode!=='shared'?'you':'unknown')},names)}
               </span>
+              {snapshot.speakerAssignments?.[segment.id]?.status==='tentative' && <span className="partial-label">Tentative speaker</span>}
               {!segment.isFinal && <span className="partial-label">Partial</span>}
             </div>
             <p>{segment.text}</p>
@@ -96,6 +99,8 @@ function TranscriptView({ snapshot }: { snapshot: Phase2Snapshot }) {
 // Audio meters/status publish frequently; unchanged transcript rows should not
 // be rebuilt and reconciled on every level update in long recordings.
 export const Transcript = memo(TranscriptView, ({ snapshot: previous }, { snapshot: next }) =>
+  JSON.stringify(previous.speakerAssignments) === JSON.stringify(next.speakerAssignments) &&
+  JSON.stringify(previous.voiceSpeakers) === JSON.stringify(next.voiceSpeakers) &&
   previous.state === next.state && previous.mode === next.mode &&
   previous.segments.length === next.segments.length && previous.pauses.length === next.pauses.length &&
   previous.segments.every((segment, index) => {

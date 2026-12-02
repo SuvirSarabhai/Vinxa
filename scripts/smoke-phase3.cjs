@@ -22,7 +22,10 @@ async function main() {
   for(const source of ['mic','system']) await spool.append(source,new Uint8Array(3200),{startSample:0})
   store.audio(id,await spool.finalize())
   store.recording(id,'completed',Date.now())
-  store.replaceInsights(id,{summary:'The beta will be reviewed.',decisions:[{text:'Review the beta',atMs:1000}],
+  store.replaceInsights(id,{summary:'The beta will be reviewed.',notes:[{title:'[00:00:01] Beta review',bullets:[
+    {text:'Speaker 1 said the beta was ready for review. View in transcript.',sourceIds:['first']},
+    {text:'[00:00:01] Speaker 1 said review the beta.',sourceIds:['first']}
+  ]}],decisions:[{text:'Review the beta',atMs:1000}],
     actionItems:[{task:'Run tests',owner:'You',due:'tomorrow',status:'pending'}]},'fixture','mock')
   store.close()
   writeFileSync(join(profile,'phase2-hotkeys.json'),JSON.stringify({start:'Ctrl+Alt+7',pause:'Ctrl+Alt+8',stop:'Ctrl+Alt+9'}))
@@ -37,6 +40,14 @@ async function main() {
     await page.getByRole('button',{name:'Library',exact:true}).click()
     await page.getByText('1 meetings · 1 pending actions',{exact:true}).waitFor()
     await page.getByRole('button',{name:'Open meeting',exact:true}).click()
+    await page.getByRole('tab',{name:'Notes',exact:true}).click()
+    assert.equal(await page.locator('[role="tabpanel"] time, [role="tabpanel"] .note-citations').count(),0)
+    assert.ok(!(await page.locator('[role="tabpanel"]').innerText()).includes('Speaker 1'))
+    assert.ok(!(await page.locator('[role="tabpanel"]').innerText()).includes('review the beta.'))
+    await page.getByRole('heading',{name:'Beta review',exact:true}).waitFor()
+    await page.getByRole('tab',{name:'Decisions',exact:true}).click()
+    assert.equal(await page.locator('[role="tabpanel"] time').count(),0)
+    await page.getByRole('tab',{name:'Summary',exact:true}).click()
     await page.getByRole('textbox',{name:'Saved meeting title'}).fill('Renamed acceptance meeting')
     await page.getByRole('button',{name:'Rename meeting',exact:true}).click()
     await page.getByRole('heading',{name:'Renamed acceptance meeting',exact:true}).waitFor()
@@ -72,7 +83,7 @@ async function main() {
     assert.equal(saved.transcript[0].source,'system')
     assert.equal(saved.transcript.length,2)
     for(const wav of [saved.meeting.microphoneAudioPath,saved.meeting.systemAudioPath]) assert.equal(readFileSync(wav).readUInt32LE(40),3200)
-    await page.getByRole('button',{name:'Regenerate notes',exact:true}).click()
+    await page.getByRole('button',{name:'Regenerate all notes',exact:true}).click()
     await page.getByText(/configured Ollama model is missing|Ollama is unavailable/).waitFor({timeout:15000})
     const unavailable=await page.evaluate(id=>window.vinxaMeetings.get(id),id)
     assert.equal(unavailable.meeting.notesStatus,'completed')
