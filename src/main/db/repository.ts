@@ -64,7 +64,8 @@ export class MeetingStore implements MeetingRepository, TranscriptRepository {
       .parse(this.db.prepare('SELECT source,displayName FROM speakers WHERE meetingId=?').all(id))
     const names = { mic: 'You', system: 'Remote' }
     for (const speaker of speakers) names[speaker.source] = speaker.displayName
-    return meetingDetailSchema.parse({ meeting, transcript: this.transcript(id), actions, speakers: names, bookmarks: bookmarks(this, id),
+    const refinement = this.db.prepare('SELECT status,message FROM meeting_refinements WHERE meetingId=?').get(id)
+    return meetingDetailSchema.parse({ meeting, transcript: this.transcript(id), actions, speakers: names, bookmarks: bookmarks(this, id), refinement,
       insights: notes ? { summary: notes.summary, decisions,
         actionItems: actions.map(row => { const { id: _id, ...action } = z.object({
           id: z.string(), task: z.string(), owner: z.string().nullable(), due: z.string().nullable(), status: z.enum(['pending', 'done'])

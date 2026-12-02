@@ -6,7 +6,7 @@ from dataclasses import replace
 
 
 class FairQueue:
-    def __init__(self, sources, per_source=2, *, spool=None):
+    def __init__(self, sources, per_source=2, *, spool=None, latest_only=False):
         if not 1 <= per_source <= 8:
             raise ValueError("Invalid inference queue bound")
         self.sources = tuple(sources)
@@ -17,6 +17,7 @@ class FairQueue:
         self.prefer_preview = {source: True for source in sources}
         self.versions = {source: 0 for source in sources}
         self.spool = spool
+        self.latest_only = latest_only
         self.loading = 0
         self.saving = 0
         self.limit = per_source
@@ -61,6 +62,18 @@ class FairQueue:
     def put(self, job):
         if self.closed:
             return False
+        if self.latest_only:
+            # Full audio belongs to post-recording refinement. Keeping every
+            # historical final here makes the caption model repeat that work.
+            queue = self.pending[job.source]
+            for previous in queue:
+                self.observe('queue_deferred_to_refinement' if previous.key != job.key else 'queue_replaced', previous)
+            queue.clear()
+            self.previews[job.source] = None
+            queue.append(job)
+            self.observe('queue_enqueued', job)
+            self.wake.set()
+            return True
         if not job.final and self.previews[job.source] is not None:
             if self.deferred[job.source] or any(old.final for old in self.pending[job.source]):
                 return self._retain_preview(job)
@@ -99,7 +112,7 @@ class FairQueue:
         return True
 
     async def defer_final(self, job):
-        if self.closed or not job.final or self.spool is None:
+        if self.closed or self.latest_only or not job.final or self.spool is None:
             return False
         version = self.versions[job.source]
         self.saving += 1

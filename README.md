@@ -1,5 +1,11 @@
 # Vinxa Desktop
 
+Two-model workflow: new local recordings use multilingual base for live captions,
+then small refines saved audio before notes. Library includes refinement status,
+retry and an explicit live-transcript fallback. See [configuration and user-run
+checks](docs/two-model-workflow.md). This change has not yet been built, tested or
+benchmarked on hardware.
+
 Notes follow-up: recordings complete after audio/text saving, and notes run in
 the background so transcript exports do not wait for the model. See
 [implementation and user-run checks](docs/notes-background-generation-fix.md).

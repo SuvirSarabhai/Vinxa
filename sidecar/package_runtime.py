@@ -51,6 +51,14 @@ def build_arguments(root):
     return args
 
 
+def bundled_models(model, model_path=None):
+    directories = {model: selected_model(model, model_path)}
+    for name in ('base', 'small'):
+        if name not in directories:
+            directories[name] = selected_model(name)
+    return directories
+
+
 def build_runtime(model, model_path=None):
     if sys.platform != "win32":
         raise RuntimeError("Build the Windows speech runtime on Windows.")
@@ -59,20 +67,21 @@ def build_runtime(model, model_path=None):
     if build.parent != root or any(not path.resolve().is_relative_to(build)
                                   for path in (build / "python", build / "python/dist", build / "python/work")):
         raise RuntimeError("Generated build paths must stay inside the project's build directory.")
-    directory = selected_model(model, model_path)
+    directories = bundled_models(model, model_path)
     subprocess.run(build_arguments(root), cwd=root, check=True)
     frozen = build / "python" / "dist" / "vinxa-sidecar"
     if not (frozen / "vinxa-sidecar.exe").is_file():
         raise RuntimeError("The frozen speech executable was not produced.")
     stage = build / f"sidecar-stage-{uuid.uuid4().hex}"
     shutil.copytree(frozen, stage)
-    destination = stage / "models" / model
-    destination.mkdir(parents=True)
-    for name in MODEL_FILES:
-        if (directory / name).is_file():
-            shutil.copy2(directory / name, destination / name)
+    for name, directory in directories.items():
+        destination = stage / "models" / name
+        destination.mkdir(parents=True)
+        for filename in MODEL_FILES:
+            if (directory / filename).is_file():
+                shutil.copy2(directory / filename, destination / filename)
     (stage / "runtime.json").write_text(json.dumps({"runtime": "pyinstaller-onedir", "model": model,
-        "modelPath": f"models/{model}", "python": sys.version.split()[0]}, indent=2), encoding="utf8")
+        "modelPath": f"models/{model}", "models": list(directories), "python": sys.version.split()[0]}, indent=2), encoding="utf8")
     target = build / "sidecar"
     backup = build / f"sidecar-backup-{uuid.uuid4().hex}"
     if any(path.resolve().parent != build for path in (stage, target, backup)):
@@ -86,12 +95,12 @@ def build_runtime(model, model_path=None):
         if backup.exists() and not target.exists():
             backup.rename(target)
         raise
-    print(f"Windows speech runtime and cached {model} files prepared at {target}")
+    print(f"Windows speech runtime and cached {', '.join(directories)} files prepared at {target}")
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--model", choices=MODELS, default=os.environ.get("VINXA_SPEECH_MODEL") or "base.en")
+    parser.add_argument("--model", choices=MODELS, default=os.environ.get("VINXA_SPEECH_MODEL") or "base")
     parser.add_argument("--model-path", type=Path)
     args = parser.parse_args()
     build_runtime(args.model, args.model_path)

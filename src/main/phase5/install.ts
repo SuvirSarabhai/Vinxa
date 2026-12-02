@@ -95,7 +95,9 @@ export function installPhase5(options: {
         return { message: passages.length ? 'Matching transcript evidence follows. These are exact excerpts, not an inferred answer; review their context.' : 'Not found in saved transcript evidence.', passages }
       }
       case 'speech':
-        if (!installedSpeechModel(process.resourcesPath, command.value.model)) throw new Error('Download this speech model locally before selecting it.')
+        for (const model of command.value.twoStage ? ['base', 'small'] : [command.value.model]) {
+          if (!installedSpeechModel(process.resourcesPath, model)) throw new Error(`Download the ${model} speech model locally before selecting this configuration.`)
+        }
         saveSpeechTuning(store.userData, command.value)
         // Keep existing model settings and startup tuning aligned.
         const saved = savedNotesSettings(store)

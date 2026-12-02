@@ -13,6 +13,7 @@ it('loads old settings and applies saved hotwords at startup without overriding 
     const original = { model: 'small' as const, language: 'hinglish' as const, vadThreshold: 0.5, vadRelease: 0.35 }
     writeFileSync(join(directory, 'phase5-speech.json'), JSON.stringify(original))
     expect(speechTuning(directory).hotwords).toBe('')
+    expect(speechTuning(directory).twoStage).toBe(true)
     saveSpeechTuning(directory, { ...original, hotwords: 'Navya, Devansh, Aniket' })
     expect(JSON.parse(readFileSync(join(directory, 'phase5-speech.json'), 'utf8')).hotwords).toBe('Navya, Devansh, Aniket')
     applySpeechTuning(directory)

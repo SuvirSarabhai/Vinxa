@@ -121,6 +121,15 @@ export const migrations = [{
       PRIMARY KEY(meetingId,segmentId),
       FOREIGN KEY(meetingId,segmentId) REFERENCES transcript_segments(meetingId,id) ON DELETE CASCADE);
   `
+}, {
+  version: 6,
+  sql: `
+    CREATE TABLE meeting_refinements (
+      meetingId TEXT PRIMARY KEY REFERENCES meetings(id) ON DELETE CASCADE,
+      status TEXT NOT NULL CHECK(status IN ('pending','running','completed','failed','skipped')),
+      config TEXT NOT NULL, message TEXT NOT NULL, originalTranscript TEXT, result TEXT
+    );
+  `
 }]
 
 export function migrate(db: Database.Database): void {

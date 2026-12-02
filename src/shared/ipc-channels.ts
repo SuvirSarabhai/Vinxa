@@ -1,4 +1,5 @@
 export const ipcChannels = {
+  refinementCommand: 'refinement:command',
   meetingsRecover: 'meetings:recover', privacyStatus: 'privacy:status', notesRetryPending: 'notes:retry-pending',
   meetingsChanged: 'event:meetings-changed', actionUpdate: 'actions:update', notesGenerate: 'notes:generate',
   recordingStart: 'recording:start', recordingPause: 'recording:pause',

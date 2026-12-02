@@ -89,6 +89,20 @@ describe('speech backend with the real session controller and recording bridge',
     test.backend.dispose?.()
   })
 
+  it('removes unfinished provisional rows at Stop while retaining received finals', async () => {
+    const test = setup()
+    test.controller.requestStart(); await test.controller.confirm(config, true)
+    const id = test.controller.snapshot().sessionId!
+    const segment = { meetingId: id, source: 'mic' as const, speakerId: null, startMs: 0, endMs: 500 }
+    test.emit({ type: 'transcript', segment: { ...segment, id: 'final', text: 'Saved words', isFinal: true } })
+    test.emit({ type: 'transcript', segment: { ...segment, id: 'partial', text: 'Unfinished preview', isFinal: false } })
+    expect(test.controller.snapshot().segments).toHaveLength(2)
+    await test.controller.stop()
+    expect(test.controller.snapshot().segments.map(s => s.text)).toEqual(['Saved words'])
+    expect(test.controller.snapshot().state).toBe('completed')
+    test.backend.dispose?.()
+  })
+
   it('releases devices before pausing and authorizes the first frame produced during resume', async () => {
     const test = setup()
     test.controller.requestStart()

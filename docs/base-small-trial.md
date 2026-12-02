@@ -1,37 +1,51 @@
 # Trial: multilingual base live, small after Stop
 
-The proposed flow is base for provisional/live transcription, then small
-retranscribes saved audio after recording, and notes are eventually generated
-from the refined transcript. Do not run both speech models concurrently for
-this CPU trial. This is a manual two-stage experiment, not an integrated app
-feature. Small is a candidate for better accuracy, not guaranteed ground truth.
+The app now has an automatic base-live → small-after-Stop → notes workflow,
+described in [two-model-workflow.md](two-model-workflow.md). This page describes
+the separate manual comparison harness. Its output never modifies the app.
+Quit Vinxa before a manual trial to avoid competing inference. Small is a
+candidate for better accuracy, not guaranteed ground truth.
 
 ## What was added
 
 `python -m harness.refine_trial` reads a selected completed meeting through a
 read-only SQLite connection. It copies the persisted final live transcript into
-a fresh comparison folder, then processes each saved WAV separately with small,
-CPU INT8, four threads, beam 5, English/Hindi restriction, saved hotwords and VAD.
-The file transcription path keeps full encoder context; it does not use the
-shortened live-encoder policy. Exact digitally silent/empty sources are marked
-without inference. Native VAD handles other silence; noise may still produce
-errors, so manually review the results.
+a fresh comparison folder, then processes each source separately with small,
+CPU INT8, four threads, beam 1 by default, English/Hindi restriction and saved
+hotwords. `sidecar/refinement.py` runs Vinxa's Silero endpoint gate on the original
+audio, without concatenating speech regions or remapping silence-stripped times.
+Each region is divided into six-second cores with up to 0.3 seconds of neighboring
+context per side (maximum 6.6 seconds of input). The existing bounded live word
+engine decodes each window, preserving absolute original-file offsets. Its
+encoder minimum is recorded in the report. Exact digital silence skips inference.
+VAD can miss quiet speech and noise can still produce text; review against audio.
+
+Every emitted word must lie within its actual input window and recording. Invalid
+timestamps are rejected and counted, not clamped into convincing-looking results.
+Midpoint ownership assigns overlap words to one core. Overlap alignment may still
+vary between decodes, so inspect boundary omissions/repeats in real recordings.
+Confidence-filtered segments, unrecognized speech windows, unexpected scripts
+and repeated words are reported for review. Flags do not prove a hallucination;
+they do not silently rewrite text. `needs_review` must not be treated as verified
+accuracy. No automatic accuracy score is computed without a spoken reference.
 
 The command uses only cached models and never downloads one. The local base and
 small cache references and model/config/tokenizer file presence were inspected;
 actual loading/inference has not been verified by the agent.
 
-The new optional WAV flags in `SpeechEngine.transcribe` default off, preserving
-existing callers. Regression tests use fake engines and cover offline settings,
-source separation, silent input, profile preservation, output collisions and
-failed-trial reporting. No tests, model inference or builds were run by the agent.
+The original WAV API remains available; the trial now uses bounded word inference.
+Regression tests use fake engines and cover absolute offsets across long silence,
+overlap ownership, invalid timestamps, script/repetition flags, offline settings,
+source separation, silent input, profile preservation, output collisions,
+failed-trial reporting and shared-model beam comparison. No tests, model inference
+or builds were run by the agent.
 
 ## Run the trial
 
 1. Quit Vinxa and run:
 
    ```powershell
-   .\.venv\Scripts\python.exe -m pytest harness/test_refine_trial.py sidecar/test_engine.py -q
+   .\.venv\Scripts\python.exe -m pytest sidecar harness -q
    ```
 
 2. Open Vinxa. In Tools select **base** (multilingual, not base.en), **Hinglish**,
@@ -74,9 +88,25 @@ The newly created `%TEMP%\vinxa-base-small-trial-...` folder contains:
 - `saved-live-transcript.txt`: persisted final transcript from the live run.
 - `small-refined-transcript.txt`: small's separate source-labelled output.
 - `report.json`: per-source inference time/RTF, load time and total refinement
-  wall time. Total time includes model loading and processing both sources
-  sequentially. Do not add repeated model-load fields as if each source loaded
-  a separate model. These are offline processing metrics, not live latency.
+  wall time. It also contains original signal RMS/peak/clipping/quiet-frame
+  measurements, VAD speech duration, window timings and review warnings.
+  VAD preparation and one model load/warmup are reported separately from timed
+  beam runs. Total time includes those stages and both sequential sources.
+  These are offline processing metrics, not live latency or word accuracy.
+
+To compare beams 1 and 5 on identical prepared windows using one warmed model:
+
+```powershell
+.\.venv\Scripts\python.exe -m harness.refine_trial --meeting 2e14252e-10dc-4762-99dc-063ed20e2284 --compare-beams
+```
+
+This ID selects the recording from the first submitted trial, instead of whatever
+meeting happens to be latest. The comparison writes `small-beam-1-transcript.txt`,
+`small-beam-5-transcript.txt`, `saved-live-transcript.txt` and `report.json` in a new
+folder. The report's `runs` array contains each beam's per-source metrics and
+processing wall time. It records fixed order `[1,5]`; thermal/load/order effects
+can bias a single comparison. Repeat before drawing fine timing conclusions.
+No download, model switch, saved-transcript replacement or notes generation occurs.
 
 Compare both transcripts with what was actually spoken. Count omitted/incorrect
 names, numbers, deadlines and negations; check hallucinations and duplicate echo
@@ -98,14 +128,15 @@ inspection is still needed for the strict three-second word-appearance target.
 Keep the two-stage design only if base sustains acceptable provisional latency,
 small improves reference-based accuracy, and the measured post-Stop processing
 time is acceptable. Repeat with a longer recording to check scaling. `--beam 1`
-is available for a separate speed/accuracy comparison on the same meeting; each
-run creates fresh output.
+and `--beam 5` are available individually; each run creates fresh output. The new
+bounded decoder and speech gate differ from the earlier full-file trial, so do
+not attribute any before/after improvement solely to beam size.
 
 ## Integration boundary
 
-The trial does not overwrite the app transcript, regenerate notes, change audio
-or update the database. The app's current automatic notes still use its live
-transcript. If this trial succeeds, a later integration must gate notes on
-refinement, preserve edits/source IDs/timing, expose refinement status, support
-cancel/retry, and yield CPU priority to any new recording. None of that handoff
-is claimed complete by this experiment.
+The manual trial does not overwrite the app transcript, regenerate notes, change
+audio or update the database. The app's automatic workflow is implemented
+separately in `src/main/refinement.ts`, `src/main/refinement-worker.ts` and
+`sidecar/refine_recording.py`. It gates notes on refinement, retains the original
+live transcript, supports cancel/retry and yields to new recordings. The trial
+remains useful for inspecting model quality without replacing saved content.
