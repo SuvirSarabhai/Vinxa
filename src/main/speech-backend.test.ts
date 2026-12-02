@@ -21,7 +21,7 @@ const config = { title: 'Integration', microphoneEnabled: true, systemAudioEnabl
 
 function setup() {
   const listeners = new Set<(event: SpeechServiceEvent) => void>()
-  const manager = { ready: true, start: vi.fn().mockResolvedValue(undefined), sendFrame: vi.fn().mockReturnValue(true),
+  const manager = { ready: true, setMicrophoneState: vi.fn().mockResolvedValue(undefined), start: vi.fn().mockResolvedValue(undefined), sendFrame: vi.fn().mockReturnValue(true),
     sourceEnd: vi.fn().mockResolvedValue(undefined), pause: vi.fn().mockResolvedValue(undefined),
     resume: vi.fn().mockResolvedValue(undefined), stop: vi.fn().mockResolvedValue(undefined) }
   fake.service = { manager, selectedModel: 'base.en', selectedLanguage: 'en',

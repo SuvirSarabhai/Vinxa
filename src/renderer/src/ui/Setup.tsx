@@ -5,6 +5,9 @@ import type { Phase2Snapshot } from '../../../shared/phase2'
 import { Icon } from './Icon'
 import { ModeBadge } from './SessionWidgets'
 import type { CommandHandler } from './session'
+import { MeetingAudioPicker } from './MeetingAudioPicker'
+import { MicrophoneControl, MicrophoneDisclosure } from './MicrophoneControl'
+import { microphoneMuteDisclosure } from '../../../shared/microphone'
 
 export function Setup({
   snapshot,
@@ -17,7 +20,8 @@ export function Setup({
   busy: boolean
   error: string
 }) {
-  const [config, setConfig] = useState<RecordingConfig>(snapshot.config)
+  const [config, setConfig] = useState<RecordingConfig>({ ...snapshot.config, captureMode: snapshot.config.captureMode ?? 'meeting' })
+  const [meetingReady, setMeetingReady] = useState(false)
   const [consent, setConsent] = useState(false)
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([])
   const [deviceMessage, setDeviceMessage] = useState(
@@ -49,7 +53,7 @@ export function Setup({
   }, [])
   function submit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault()
-    if (consent) void command({ type: 'confirm', config, consent: true })
+    if (consent && (snapshot.mode === 'demo' || !config.systemAudioEnabled || meetingReady)) void command({ type: 'confirm', config, consent: true })
   }
   return (
     <main className="setup-shell">
@@ -75,6 +79,12 @@ export function Setup({
           </p>
         )}
         <form onSubmit={submit}>
+          {snapshot.microphoneDisclosure && <section className="privacy-notice" role="note"><div>
+            <h2>Vinxa Microphone mute</h2><p>{microphoneMuteDisclosure}</p>
+            <button type="button" onClick={() => void command({ type: 'ack-mic-disclosure' })}>I understand</button>
+          </div></section>}
+          <MicrophoneControl snapshot={snapshot} command={command} />
+          <MicrophoneDisclosure />
           <label className="field">
             Meeting title
             <input
@@ -134,9 +144,10 @@ export function Setup({
               <small>Inactive</small>
             </label>
             <p className="field-help">
-              Meters remain inactive until consent is confirmed. System audio uses Windows default output.
+              Meters remain inactive until consent is confirmed. All system audio uses Windows default output.
             </p>
           </fieldset>
+          {snapshot.mode === 'local' && <MeetingAudioPicker config={config} change={setConfig} busy={busy} ready={setMeetingReady} />}
           <section className="privacy-notice">
             <Icon name="shield" />
             <div>
@@ -198,6 +209,7 @@ export function Setup({
                 busy ||
                 !snapshot.engine.ready ||
                 !consent ||
+                (snapshot.mode === 'local' && config.systemAudioEnabled && !meetingReady) ||
                 !config.title.trim() ||
                 (!config.microphoneEnabled && !config.systemAudioEnabled)
               }

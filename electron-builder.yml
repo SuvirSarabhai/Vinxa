@@ -7,6 +7,11 @@ files:
   - out/**/*
   - package.json
 extraResources:
+  - from: build/meeting-audio
+    to: meeting-audio
+    filter:
+      - "vinxa-meeting-audio.exe"
+      - "THIRD_PARTY_LICENSE.txt"
   - from: resources/tray.ico
     to: tray.ico
   - from: resources/audio/default-output.ps1

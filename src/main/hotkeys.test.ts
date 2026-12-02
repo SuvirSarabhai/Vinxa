@@ -19,6 +19,19 @@ function harness() {
 }
 
 describe('ShortcutBindings', () => {
+  it('registers the independent mic shortcut once, handles conflicts without removing other controls, and unregisters on quit', () => {
+    const target = harness(), toggle = vi.fn()
+    target.bindings.apply(defaultHotkeys)
+    target.unavailable.add('Ctrl+Alt+M')
+    expect(target.bindings.registerIndependent('Ctrl+Alt+M', toggle)).toBe(false)
+    expect(target.bindings.active()).toHaveLength(3)
+    target.unavailable.delete('Ctrl+Alt+M')
+    expect(target.bindings.registerIndependent('Ctrl+Alt+M', toggle)).toBe(true)
+    expect(target.bindings.registerIndependent('Ctrl+Alt+M', toggle)).toBe(true)
+    target.callbacks.get('Ctrl+Alt+M')!(); expect(toggle).toHaveBeenCalledOnce()
+    target.bindings.apply(defaultHotkeys); expect(target.registrar.register.mock.calls.filter(call => call[0] === 'Ctrl+Alt+M')).toHaveLength(2)
+    target.bindings.dispose(); expect(target.callbacks.size).toBe(0)
+  })
   it('preserves existing shortcuts if any candidate conflicts', () => {
     const target = harness()
     target.bindings.apply(defaultHotkeys)

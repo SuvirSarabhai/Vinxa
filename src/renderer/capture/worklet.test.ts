@@ -20,6 +20,21 @@ async function processor(source = 0, micGain?: number, diagnostics = false, time
 }
 
 describe('AudioWorklet lifecycle', () => {
+  it('discards partial Local buffers on mute, buffers nothing while muted, and tags clean resumed frames with a new epoch', async () => {
+    const worklet = await processor(0, 1, false, true, 16000)
+    vi.stubGlobal('currentFrame', 0); worklet.process([[new Float32Array(128).fill(0.8)]])
+    worklet.port.onmessage({ data: { type: 'mic-state', state: { epoch: 1, micMuted: true, blocked: false, micCaptureAvailable: true } } })
+    for (let i = 1; i < 100; i++) { vi.stubGlobal('currentFrame', i * 128); worklet.process([[new Float32Array(128).fill(0.8)]]) }
+    expect(worklet.messages.filter(message => message.type === 'frame')).toHaveLength(0)
+    worklet.port.onmessage({ data: { type: 'mic-state', state: { epoch: 2, micMuted: false, blocked: false, micCaptureAvailable: true } } })
+    for (let i = 100; i < 113; i++) { vi.stubGlobal('currentFrame', i * 128); worklet.process([[new Float32Array(128).fill(0.2)]]) }
+    worklet.port.onmessage({ data: { type: 'stop' } })
+    const frames = worklet.messages.filter(message => message.type === 'frame')
+    expect(frames).toHaveLength(2)
+    expect(frames[0]).toMatchObject({ micEpoch: 2, timing: { sequence: 0, audioTime: 0.8 } })
+    const samples = new Int16Array(frames[0].frame.slice(1))
+    expect(Math.max(...samples)).toBeLessThan(7000) // No 0.8 samples survived the mute boundary.
+  })
   it('emits acquisition estimates on the audio sample clock with monotonic sequences', async () => {
     const worklet = await processor(1, undefined, false, true)
     for (let index = 0; index < 80; index++) {

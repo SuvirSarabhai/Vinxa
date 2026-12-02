@@ -6,6 +6,7 @@ import { Icon } from './Icon'
 import { NotesSettings } from './NotesSettings'
 import { PrivacyStatus } from './PrivacyStatus'
 import type { CommandHandler } from './session'
+import { MicrophoneControl, MicrophoneDisclosure } from './MicrophoneControl'
 
 export function OpacitySetting({ snapshot, command }: { snapshot: Phase2Snapshot; command: CommandHandler }) {
   const [value, setValue] = useState(Math.round(snapshot.opacity * 100))
@@ -176,6 +177,7 @@ export function Settings({
         </div>
       </section>
       <aside className="settings-aside">
+        <section className="panel"><h2>Vinxa Microphone</h2><MicrophoneControl snapshot={snapshot} command={command} /><MicrophoneDisclosure /></section>
         <section className="panel">
           <h2>Floating overlay</h2>
           <p className="muted">Always on top, with room for your meeting.</p>

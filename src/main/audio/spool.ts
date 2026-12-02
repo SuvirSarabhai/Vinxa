@@ -7,6 +7,7 @@ import { meetingIdSchema } from '../../shared/meetings'
 import type { AudioSpooler } from '../../shared/meetings'
 import type { AudioFrameMetadata, AudioSourceName, RecordingConfig } from '../../shared/contracts'
 import { audioFrameMetadataSchema, recordingConfigSchema } from '../../shared/schemas'
+import { vinxaMicrophone } from './microphone-state'
 
 interface Output {
   file: FileHandle
@@ -46,9 +47,12 @@ export class MeetingAudioSpool implements AudioSpooler {
   }
   append(source: AudioSourceName, pcm: Uint8Array, input: AudioFrameMetadata): Promise<void> {
     const metadata = audioFrameMetadataSchema.parse(input)
+    const permitted = (): boolean => source !== 'mic' || metadata.micEpoch === undefined || vinxaMicrophone.permitsEpoch(metadata.micEpoch)
+    if (!permitted()) return Promise.resolve()
     if (pcm.byteLength !== 3200) return Promise.reject(new Error('Expected a 100 ms PCM frame.'))
     const data = Buffer.from(pcm)
     return this.enqueue(source, async output => {
+      if (!permitted()) return
       if (metadata.startSample < output.samples) throw new Error('Overlapping audio frame.')
       const endSample = metadata.startSample + data.length / 2
       if (endSample * 2 > 0xffffffff - 36) throw new Error('WAV size limit reached.')

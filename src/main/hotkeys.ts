@@ -9,11 +9,20 @@ export interface ShortcutRegistrar {
 export class ShortcutBindings {
   private current: Hotkeys | undefined
   private owned = new Set<string>()
+  private independent = new Set<string>()
+
+  registerIndependent(accelerator: string, callback: () => void): boolean {
+    if (this.independent.has(accelerator)) return true
+    if (this.owned.has(accelerator)) return false
+    try { if (!this.registrar.register(accelerator, callback)) return false } catch { return false }
+    this.independent.add(accelerator); return true
+  }
 
   constructor(private readonly registrar: ShortcutRegistrar, private readonly dispatch: (action: HotkeyAction) => void) {}
 
   apply(value: Hotkeys): void {
     const next = hotkeysSchema.parse(value)
+    if (Object.values(next).some(key => this.independent.has(key))) throw new Error('That shortcut is reserved for Vinxa Microphone mute. Choose another shortcut.')
     const added: string[] = []
     try {
       for (const accelerator of Object.values(next)) {
@@ -37,7 +46,7 @@ export class ShortcutBindings {
   }
 
   active(): string[] {
-    return [...this.owned]
+    return [...this.owned, ...this.independent]
   }
 
   bindings(): Hotkeys | undefined {
@@ -47,6 +56,7 @@ export class ShortcutBindings {
   dispose(): void {
     this.owned.forEach((accelerator) => this.registrar.unregister(accelerator))
     this.owned.clear()
+    this.independent.forEach(accelerator => this.registrar.unregister(accelerator)); this.independent.clear()
     this.current = undefined
   }
 }

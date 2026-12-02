@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process'
 import type { ChildProcess, SpawnOptions } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
+import type { MicrophoneState } from '../shared/microphone'
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -87,6 +88,34 @@ export function resolveSidecarRuntime(paths: { appPath: string; resourcesPath: s
 
 /** Owns process/socket availability only. The recording owner supplies consent/state gates. */
 export class SidecarManager {
+  private micPolicy?: MicrophoneState
+  private micSync?: Promise<void>
+  private micSyncKey = ''
+  private micBarrierFailed = false
+
+  setMicrophoneState(state: MicrophoneState): Promise<void> {
+    this.micPolicy = { ...state }
+    this.queue = this.queue.filter(frame => frame.source !== 'mic' ||
+      (!state.micMuted && !state.blocked && state.micCaptureAvailable && frame.metadata.micEpoch === state.epoch))
+    if (!this.available || this.standby || this.paused || !this.session?.enabledSources.includes('mic')) return Promise.resolve()
+    return this.synchronizeMicrophone()
+  }
+  private synchronizeMicrophone(): Promise<void> {
+    if (!this.micPolicy || this.standby || !this.session?.enabledSources.includes('mic')) return Promise.resolve()
+    const state = this.micPolicy
+    const muted = state.micMuted || state.blocked || !state.micCaptureAvailable
+    const key = `${this.generation}:${state.epoch}:${muted}`
+    if (this.micSyncKey === key) return this.micSync ?? Promise.resolve()
+    this.micSyncKey = key
+    this.expected.delete('mic')
+    const previous = this.micSync ?? Promise.resolve()
+    const operation = previous.catch(() => {}).then(() => this.request('mic-state', { epoch: state.epoch, muted })).then(() => { this.micBarrierFailed = false })
+    this.micSync = operation
+    void operation.catch(() => { if (this.micSync === operation) { this.micSyncKey = ''; this.micBarrierFailed = true } }).finally(() => {
+      if (this.micSync === operation) { this.micSync = undefined; this.flush() }
+    }).catch(() => {})
+    return operation
+  }
   private session?: SidecarSession
   private generation = 0
   private socket?: WebSocket
@@ -173,6 +202,8 @@ export class SidecarManager {
         await pending
         await this.firstReady.promise
         this.standby = false
+        this.micSyncKey = ''
+        await this.synchronizeMicrophone()
         return
       } catch (error) {
         this.finishGeneration?.('Session transition failed')
@@ -189,6 +220,7 @@ export class SidecarManager {
     this.session = { ...session, enabledSources: [...session.enabledSources] }
     this.active = true; this.stopping = this.permanent = this.paused = this.available = this.hadReady = false
     this.generation = 0; this.queue = []; this.expected.clear(); this.finalEnd.clear(); this.dropped.clear()
+    this.micSyncKey = ''; this.micSync = undefined
     this.firstReady = deferred<void>(); this.lifetime = new AbortController()
     this.supervision = this.supervise()
     return this.firstReady.promise
@@ -321,8 +353,8 @@ export class SidecarManager {
               }
               if (event.status === 'ready' && !event.requestId) {
                 if (this.options.protocolVersion === 2 && !this.clockMapping) {
-                  void this.synchronizeClock().then(markReady).catch(() => fail('Source clock synchronization failed'))
-                } else markReady()
+                  void this.synchronizeClock().then(() => this.synchronizeMicrophone()).then(markReady).catch(() => fail('Source clock synchronization failed'))
+                } else void this.synchronizeMicrophone().then(markReady).catch(() => fail('Microphone state synchronization failed'))
               } else this.options.onStatus(event)
               if (!health && event.status !== 'stopped') health = setInterval(() => {
                 if (!this.stopping && !this.lifecycleRequests && ![...this.pending.values()].some((request) => request.type === 'ping')) {
@@ -333,6 +365,8 @@ export class SidecarManager {
               this.options.onError(event)
               if (!event.recoverable) fail('Sidecar engine failed')
             } else {
+              if (event.source === 'mic' && this.micPolicy && (this.micPolicy.micMuted || this.micPolicy.blocked ||
+                !this.micPolicy.micCaptureAvailable || event.micEpoch !== this.micPolicy.epoch)) return
               if (event.type === 'final' && event.text) {
                 const previous = this.finalEnd.get(event.source) ?? 0
                 if (event.endMs <= previous) return
@@ -415,6 +449,8 @@ export class SidecarManager {
   }
 
   sendFrame(source: AudioSourceName, pcm: Uint8Array, metadata: AudioFrameMetadata): boolean {
+    if (source === 'mic' && this.micPolicy && (this.micPolicy.micMuted || this.micPolicy.blocked ||
+      !this.micPolicy.micCaptureAvailable || metadata.micEpoch !== this.micPolicy.epoch)) return true
     speechDiagnostics.record('manager_received', source, pcm.byteLength / 2)
     if (!this.active || this.standby || this.switching || this.stopping || this.permanent || this.paused || !this.hadReady) {
       speechDiagnostics.record('manager_rejected_state', source, pcm.byteLength / 2)
@@ -441,7 +477,9 @@ export class SidecarManager {
     if (!this.available || this.standby || this.paused || !this.socket || this.socket.readyState !== 1) return
     let sent = 0
     while (this.queue.length && this.socket.bufferedAmount < 128000 && sent++ < 8) {
-      const frame = this.queue.shift()!
+      const index = this.queue.findIndex(frame => frame.source !== 'mic' || (!this.micSync && !this.micBarrierFailed))
+      if (index < 0) break
+      const [frame] = this.queue.splice(index, 1)
       speechDiagnostics.record('manager_dequeued', frame.source, 1600)
       const expected = this.expected.get(frame.source)
       if (expected !== undefined && frame.metadata.startSample < expected) {
@@ -496,6 +534,7 @@ export class SidecarManager {
     }
   }
   async sourceEnd(source: AudioSourceName, paddedSamples = 0): Promise<void> {
+    if (source === 'mic') await this.micSync
     if (!this.ready && this.active && !this.stopping && !this.permanent) {
       const waiter = deferred<void>()
       this.readyWaiters.add(waiter)
@@ -517,6 +556,7 @@ export class SidecarManager {
     if (!this.ready) throw new SidecarOperationError('Sidecar unavailable for resume')
     await this.request('resume')
     this.expected.clear(); this.paused = false
+    await this.synchronizeMicrophone()
   }
   stop(): Promise<void> {
     if (this.stopOperation) return this.stopOperation

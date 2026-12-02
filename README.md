@@ -193,7 +193,7 @@ Use `pnpm icons` to regenerate the temporary application/tray icon. `pnpm packag
 builds an unsigned NSIS installer and portable executable under `release/`.
 Windows packaging now freezes the Python runtime and copies the selected cached
 model into the installer resources. Install sidecar/requirements-package.txt
-before pnpm package:win. No packaging build has been run for these changes.
+before pnpm package:win. See [AUD-12 validation](docs/aud12/test-results.md) for the latest unsigned packaging checks and remaining real-call tests.
 See the [Phase 2 completion checks](docs/phase2-completion-checklist.md) for the
 packaged speech smoke and real-call acceptance steps. The separate shell smoke
 explicitly selects demo mode and does not validate real speech.
@@ -219,7 +219,13 @@ or `'both'` for separate `mic.wav` and `system.wav` files. Move previous test WA
 to a local archive before repeating. Play audio through Windows default output,
 and use headphones for the simultaneous test. No video is saved.
 
+## Meeting-app audio capture (AUD-12)
+
+Recording Setup offers **Meeting app only** (default) and the original **All system audio** fallback. Build the native Windows helper with `pnpm audio:build` before development use; meeting mode requires Windows build 20348+. Select the meeting app and review its capture scope before confirming consent. A separate Vinxa Chrome/Edge profile excludes your normal browser profile, but **all tabs in the selected browser tree are captured**, including a second tab in that dedicated profile. Videos and other audio inside the selected app are also included. See the [helper choice, build and limitations](docs/aud12/implementation.md) and [exact validation results / untested real-call cases](docs/aud12/test-results.md).
+
 ## Scripts
+
+Independent **Vinxa Microphone mute (AUD-01)** is available through **Ctrl+Alt+M**, the floating overlay and tray. It affects Vinxa's Local recording only. It preserves the current mute choice across pause/resume and new recordings while the app stays open. See the [implementation, exact tests and real-call checklist](docs/aud01-microphone-mute.md).
 
 | Command | Purpose |
 | --- | --- |
@@ -227,6 +233,7 @@ and use headphones for the simultaneous test. No video is saved.
 | `pnpm typecheck` | Check TypeScript without emitting output. |
 | `pnpm test` | Run renderer/main-process unit tests. |
 | `pnpm build` | Produce application bundles. |
+| `pnpm audio:build` | Build the Windows x64 meeting-audio helper (VS 2022 C++ tools, SDK 10.0.26100.0). |
 | `pnpm package:win` | Build the Windows installer and portable package. |
 | `pnpm smoke:win "D:\path\to\Vinxa Desktop.exe"` | Exercise the packaged shell, sample player, single instance, and quit. |
 | `pytest sidecar harness` | Run sidecar and harness tests. |

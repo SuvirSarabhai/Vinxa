@@ -67,6 +67,10 @@ export class SessionController {
     return { id: this.current.sessionId, atMs: Math.max(0, Math.floor(performance.now() - this.startedMonotonic)) }
   }
   announce(message: string): void { this.current.notice = message; this.publish() }
+  discardMicrophonePartials(): void {
+    this.current.segments = this.current.segments.filter(segment => segment.source !== 'mic' || segment.isFinal)
+    this.publish()
+  }
   async selectMicrophone(deviceId:string):Promise<void>{
     if(this.disposed||this.current.busy||this.current.state!=='paused'||!this.current.config.microphoneEnabled||!this.backend.selectMicrophone)throw new Error('Pause an active microphone session before changing its device.')
     await this.backend.selectMicrophone(deviceId)

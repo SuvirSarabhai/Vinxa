@@ -181,6 +181,9 @@ class StreamingPipeline:
             event, trace = await self.outbox.get()
             self.sending = True
             try:
+                if event.get("source") == "mic" and hasattr(self, "mic_epoch") and (
+                        self.mic_muted or event.get("micEpoch") != self.mic_epoch):
+                    continue
                 if (event["type"] == "partial" and trace and
                         trace["epoch"] != self.sources[event["source"]].epoch):
                     self.diagnostics.record("event_discarded_invalidated", event["source"])
@@ -211,6 +214,8 @@ class StreamingPipeline:
         if self.emission_failed:
             raise ProtocolError("EMISSION_FAILED", "Local event delivery failed", False)
         payload = {**event, "sessionId": self.config["sessionId"], "generation": self.config["generation"]}
+        if event.get("source") == "mic" and hasattr(self, "mic_epoch"):
+            payload["micEpoch"] = self.mic_epoch
         await self.outbox.put((payload, trace))
         if self.emission_failed:
             self._discard_events("event_discarded_transport_failure")
@@ -351,6 +356,29 @@ class StreamingPipeline:
         self.queue.clear(state.source)
         self._refresh_idle()
 
+    async def microphone_state(self, epoch, muted):
+        """Local capture-policy barrier, reusing the existing source reset.
+
+        Discard acquisition and queued Local work without flushing it to inference.
+        Remote sources and recognition/model policies are left untouched.
+        """
+        await self._require("mic")
+        if epoch < getattr(self, "mic_epoch", 0):
+            raise ProtocolError("STALE_MIC_EPOCH", "Stale microphone capture policy", True)
+        self.mic_epoch, self.mic_muted = epoch, muted
+        state = self.sources["mic"]
+        state.epoch += 1
+        self.queue.clear("mic")
+        self._discard_inbox(state, "context_reset")
+        for _ in range(self.outbox.qsize()):
+            pending = self.outbox.get_nowait()
+            if pending[0].get("source") != "mic":
+                self.outbox.put_nowait(pending)
+            self.outbox.task_done()
+        await asyncio.wait_for(state.inbox.join(), 15)
+        await self._clear_source(state, state.expected)
+        state.unreported_drops = 0  # Intentional mute discard is not an overload warning.
+
     def _drop_input(self, state, samples, reason):
         if not samples:
             return
@@ -375,6 +403,8 @@ class StreamingPipeline:
 
     async def ingest(self, frame):
         await self._require(frame.source)
+        if frame.source == "mic" and getattr(self, "mic_muted", False):
+            return
         state = self.sources[frame.source]
         if self.paused or not state.anchored or state.ended or state.ending:
             raise ProtocolError("NOT_READY", "Source must be active and anchored before audio", True)
@@ -446,10 +476,14 @@ class StreamingPipeline:
 
     async def _process(self, state, samples):
         started = monotonic()
+        capture_epoch = state.epoch
         state.processing_samples = len(samples)
         try:
             vad_started = monotonic()
             events = await asyncio.get_running_loop().run_in_executor(self.vad_executor, state.vad.feed, samples)
+            if state.source == "mic" and capture_epoch != state.epoch:
+                self._drop_input(state, len(samples), "context_reset")
+                return
             self.diagnostics.record("vad_feed", state.source, len(samples),
                                     duration_ms=(monotonic() - vad_started) * 1000, **state.vad.last_stats)
             state.accounting.processed += len(samples)

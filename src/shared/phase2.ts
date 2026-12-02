@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import { attributionSchema, speakerViewSchema, type Attribution } from './diarization'
 import { recordingConfigSchema, recordingStateSchema, transcriptSegmentSchema } from './schemas'
+import { meetingAudioStatusSchema, type MeetingAudioDiscovery, type MeetingTarget } from './meeting-audio'
+import { microphoneStateSchema } from './microphone'
 import type { RecordingConfig, RecordingState, TranscriptSegment, AudioSourceName, AudioFrameMetadata } from './contracts'
 
 export const recordingEngineSchema = z.object({ ready: z.boolean(), message: z.string() }).strict()
@@ -28,6 +30,8 @@ export const defaultHotkeys = {
 }
 
 export const phase2CommandSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('toggle-microphone-mute') }).strict(),
+  z.object({ type: z.literal('ack-mic-disclosure') }).strict(),
   z.object({ type: z.literal('start') }).strict(),
   z.object({ type: z.literal('confirm'), config: recordingConfigSchema, consent: z.literal(true) }).strict(),
   z.object({ type: z.literal('cancel') }).strict(),
@@ -75,7 +79,9 @@ export const phase2SnapshotSchema = sessionSnapshotSchema.extend({
   hotkeyErrors: z.array(z.string()),
   collapsed: z.boolean(),
   opacity: z.number().min(0.5).max(1),
-  engine: recordingEngineSchema
+  engine: recordingEngineSchema,
+  meetingAudio: meetingAudioStatusSchema.optional(),
+  microphone: microphoneStateSchema.optional(), microphoneDisclosure: z.boolean().optional()
 })
 
 export type Phase2Command = z.infer<typeof phase2CommandSchema>
@@ -85,6 +91,8 @@ export type Hotkeys = z.infer<typeof hotkeysSchema>
 export type HotkeyAction = keyof Hotkeys
 
 export interface Phase2Api {
+  discoverMeetingAudio(): Promise<MeetingAudioDiscovery>
+  launchMeetingBrowser(browser: 'chrome' | 'edge', url: string): Promise<MeetingTarget>
   dragOverlay(phase: OverlayDragPhase): void
   command(command: Phase2Command): Promise<void>
   snapshot(): Promise<Phase2Snapshot>

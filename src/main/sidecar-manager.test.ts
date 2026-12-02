@@ -81,6 +81,47 @@ function setup(overrides = {}) {
 }
 
 describe('sidecar supervisor', () => {
+  it('drops pending Local epochs before socket writes, filters stale text, and keeps Remote independent of the mic barrier', async () => {
+    const test = setup()
+    const policy = { micMuted: false, blocked: false, micCaptureAvailable: true, recordingActive: true, epoch: 0 }
+    await test.manager.setMicrophoneState(policy)
+    const start = test.manager.start(test.session); await vi.waitFor(() => expect(test.children).toHaveLength(1)); test.ready(); await start
+    const socket = test.sockets[0]
+    socket.bufferedAmount = 128000
+    test.manager.sendFrame('mic', new Uint8Array(3200), { startSample: 0, micEpoch: 0 })
+    test.manager.sendFrame('system', new Uint8Array(3200), { startSample: 0 })
+    await test.manager.setMicrophoneState({ ...policy, micMuted: true, epoch: 1 })
+    socket.bufferedAmount = 0
+    await vi.waitFor(() => expect(socket.messages.filter(message => typeof message !== 'string')).toHaveLength(1))
+    expect((socket.messages.find(message => typeof message !== 'string') as Uint8Array)[0]).toBe(1)
+    const event = { type: 'final', sessionId: test.session.sessionId, generation: 0, id: 'local-old', source: 'mic', micEpoch: 0, text: 'stale', startMs: 0, endMs: 100 }
+    socket.event(event); expect(test.onTranscript).not.toHaveBeenCalled()
+    socket.heldTypes.add('mic-state')
+    const unmute = test.manager.setMicrophoneState({ ...policy, epoch: 2 })
+    test.manager.sendFrame('mic', new Uint8Array(3200), { startSample: 6400, micEpoch: 2 })
+    test.manager.sendFrame('system', new Uint8Array(3200), { startSample: 1600 })
+    expect(socket.messages.filter(message => typeof message !== 'string')).toHaveLength(2)
+    await vi.waitFor(() => expect(socket.held.length).toBeGreaterThan(0))
+    socket.release('mic-state'); await unmute
+    await vi.waitFor(() => expect(socket.messages.filter(message => typeof message !== 'string')).toHaveLength(3))
+    socket.event(event); expect(test.onTranscript).not.toHaveBeenCalled()
+    socket.event({ ...event, id: 'local-new', micEpoch: 2, startMs: 400, endMs: 500 })
+    expect(test.onTranscript).toHaveBeenCalledOnce()
+    await test.manager.stop()
+  })
+  it('resends the authoritative mute epoch before a restarted sidecar admits audio', async () => {
+    const test = setup()
+    await test.manager.setMicrophoneState({ micMuted: true, blocked: false, micCaptureAvailable: true, recordingActive: true, epoch: 17 })
+    const start = test.manager.start(test.session); await vi.waitFor(() => expect(test.children).toHaveLength(1)); test.ready(); await start
+    test.children[0].kill(); await vi.waitFor(() => expect(test.children).toHaveLength(2)); test.ready(1)
+    await vi.waitFor(() => expect(test.manager.ready).toBe(true))
+    expect(test.sockets[1].messages.filter(message => typeof message === 'string').map(message => JSON.parse(message as string)))
+      .toContainEqual(expect.objectContaining({ type: 'mic-state', epoch: 17, muted: true }))
+    test.manager.sendFrame('mic', new Uint8Array(3200), { startSample: 16000, micEpoch: 17 })
+    test.manager.sendFrame('system', new Uint8Array(3200), { startSample: 16000 })
+    expect(test.sockets[1].messages.filter(message => typeof message !== 'string')).toHaveLength(1)
+    await test.manager.stop()
+  })
   it('starts with explicitly enabled diagnostics after asynchronous directory preparation', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'vinxa-supervisor-test-'))
     vi.stubEnv('VINXA_DIAGNOSTICS_DIR', directory)

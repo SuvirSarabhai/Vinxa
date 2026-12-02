@@ -1,6 +1,7 @@
 import type { Phase2Snapshot } from '../../../shared/phase2'
 import { Icon } from './Icon'
 import type { CommandHandler } from './session'
+import { MicrophoneControl } from './MicrophoneControl'
 
 export function StatusBadge({ snapshot }: { snapshot: Phase2Snapshot }) {
   const label =
@@ -9,6 +10,10 @@ export function StatusBadge({ snapshot }: { snapshot: Phase2Snapshot }) {
     <span className={`status ${snapshot.state}`} role="status">
       <span className="status-dot" />
       {label}
+      {snapshot.mode === 'local' && snapshot.state === 'recording' && snapshot.config.systemAudioEnabled && snapshot.meetingAudio &&
+        <span className="capture-method" role="status" title={snapshot.meetingAudio.message}> · {snapshot.meetingAudio.state === 'fallback'
+          ? 'Capturing ALL system audio (fallback)'
+          : `${snapshot.meetingAudio.state === 'capturing' ? 'Capturing' : snapshot.meetingAudio.state === 'silent' ? 'No audio' : 'Waiting'}: ${snapshot.meetingAudio.label}`}</span>}
     </span>
   )
 }
@@ -72,8 +77,10 @@ export function SessionControls({
 export function AudioCard({ source, snapshot }: { source: 'mic' | 'system'; snapshot: Phase2Snapshot }) {
   const mic = source === 'mic'
   const enabled = mic ? snapshot.config.microphoneEnabled : snapshot.config.systemAudioEnabled
-  const value = snapshot.levels[source]
-  const live = value !== null && snapshot.state === 'recording'
+  const micMuted = mic && Boolean(snapshot.microphone?.micMuted || snapshot.microphone?.blocked)
+  const unavailable = mic && snapshot.microphone?.recordingActive && !snapshot.microphone.micCaptureAvailable
+  const value = micMuted || unavailable ? 0 : snapshot.levels[source]
+  const live = value !== null && snapshot.state === 'recording' && !micMuted && !unavailable
   const label = mic ? 'Microphone' : 'System audio'
   return (
     <article className="panel audio-card">
@@ -88,13 +95,16 @@ export function AudioCard({ source, snapshot }: { source: 'mic' | 'system'; snap
               ? snapshot.config.microphoneDeviceId
                 ? 'Selected microphone'
                 : 'System default microphone'
-              : 'Windows default output'}
+              : snapshot.state === 'recording' && snapshot.meetingAudio ? snapshot.meetingAudio.message : 'Meeting audio / Windows fallback'}
           </p>
         </div>
         <span className="source-state">
-          {!enabled ? 'Off' : live ? 'Live' : snapshot.state === 'paused' ? 'Paused' : 'Inactive'}
+          {!enabled ? 'Off' : micMuted ? 'Muted' : unavailable ? 'Unavailable' : live ? 'Live' : snapshot.state === 'paused' ? 'Paused' : 'Inactive'}
         </span>
       </div>
+      {mic && <MicrophoneControl snapshot={snapshot} command={value => window.vinxaPhase2.command(value).then(() => true).catch(() => false)} />}
+      {!mic && snapshot.state === 'recording' && snapshot.meetingAudio?.state === 'fallback' &&
+        <p className="notice" role="alert">{snapshot.meetingAudio.message}</p>}
       <div className="meter-line">
         <meter min={0} max={1} value={value ?? 0} aria-label={`${label} audio level`} />
         <small>{snapshot.mode === 'demo' ? 'Demo' : live ? 'Live' : 'No capture'}</small>
