@@ -9,7 +9,8 @@ import { DiarizationWorker, diarizationRuntime, type AudioWindow, type Evidence,
 type Factory=(receive:(window:AudioWindow,evidence:Evidence)=>void,status:(message:string)=>void)=>WorkerPort
 /** Wraps only the existing recording callbacks; the STT backend is untouched. */
 export function withDiarization(backend:RecordingBackend,store:MeetingStore,changed:()=>void,root:string,
-  factory:Factory=(receive,status)=>new DiarizationWorker(()=>diarizationRuntime(root,process.resourcesPath),receive,status)) {
+  factory:Factory=(receive,status)=>new DiarizationWorker(()=>diarizationRuntime(root,process.resourcesPath),receive,status),
+  deferLive:()=>boolean=()=>false) {
   let worker:WorkerPort|undefined, data:DiarizationStore|undefined, callbacks:BackendEvents|undefined
   let session:string|undefined, shared=false
   const buffers=new Map<'mic'|'system',{start:number;end:number;parts:Buffer[];bytes:number}>()
@@ -29,7 +30,17 @@ export function withDiarization(backend:RecordingBackend,store:MeetingStore,chan
       session=id;callbacks=events;shared=config.microphoneMode==='shared';buffers.clear();partials.clear()
       data=new DiarizationStore(store,id);data.start(shared?'shared':'isolated')
       const current=data
-      worker=(config.systemAudioEnabled || (config.microphoneEnabled && shared)) ? factory((window,e)=>{
+      const online = backend.mode === 'online'
+      if (online && config.microphoneEnabled && !shared) {
+        const registry = current.registry()
+        if (!registry.speakers.some(s => s.id === 'you')) {
+          registry.speakers.push({ id: 'you', displayName: 'Speaker 1', source: 'mic', status: 'confirmed', centroid: [], observations: 1, mergedInto: null })
+          current.saveRegistry(registry)
+        }
+        publish({})
+      }
+      const deferred = deferLive() || online
+      worker=(!deferred && (config.systemAudioEnabled || (config.microphoneEnabled && shared))) ? factory((window,e)=>{
         if(session!==id||data!==current)return
         try{
           const registry=current.registry()
@@ -41,13 +52,13 @@ export function withDiarization(backend:RecordingBackend,store:MeetingStore,chan
           publish(updates);changed()
         }catch{current.message('Speaker labels could not be updated. Recording and transcription continue.');changed()}
       },message=>{if(session===id){current.message(message);events.notice(message);changed()}}) : undefined
-      if(!worker)current.message('Personal microphone is labelled You; individual speaker inference is not needed.')
+      if(!worker)current.message(online ? 'Deepgram speaker labels are provisional voice identities. Rename or merge them in Library; resumed streams use fresh IDs.' : deferred ? 'Speaker analysis runs after small refinement. Personal microphone remains You; remote speakers are provisional.' : 'Personal microphone is labelled You; individual speaker inference is not needed.')
       try{await backend.start(config,id,{
         ...events,
         audioFrame(source,pcm,metadata){
           // Begin the original durable write before doing bounded copy work.
           const saved=events.audioFrame?.(source,pcm,metadata)
-          if(source==='system'||shared){
+          if(worker && (source==='system'||shared)){
             let b=buffers.get(source)
             if(b && b.end!==metadata.startSample){flush(source);b=undefined}
             if(!b){b={start:metadata.startSample,end:metadata.startSample,parts:[],bytes:0};buffers.set(source,b)}
@@ -64,6 +75,23 @@ export function withDiarization(backend:RecordingBackend,store:MeetingStore,chan
         transcript(segment){
           events.transcript(segment) // Preserve exact text, timestamps and final handling.
           try{
+            if (online) {
+              const speakerId = segment.speakerId ?? 'unknown'
+              if (!segment.text.trim()) return
+              const registry = current.registry()
+              if (speakerId.startsWith('dg-') && !registry.speakers.some(s => s.id === speakerId)) {
+                registry.speakers.push({ id: speakerId, displayName: 'Speaker ' + (registry.speakers.length + 1),
+                  source: segment.source, status: 'confirmed', centroid: [], observations: 1, mergedInto: null })
+                current.saveRegistry(registry)
+              }
+              const resolvedId = registry.speakers.find(s => s.id === speakerId)?.mergedInto ?? speakerId
+              if (segment.isFinal) {
+                const updates = current.evidence([{ source: segment.source, startMs: segment.startMs, endMs: segment.endMs,
+                  speakerId: resolvedId, confidence: 0, status: 'tentative' }], registry)
+                publish({ ...updates, [segment.id]: current.assign(segment) }); changed()
+              } else publish({ [segment.id]: { speakerId: resolvedId, confidence: 0, status: 'tentative' } })
+              return
+            }
             if(segment.isFinal){partials.delete(segment.id);if(segment.text.trim())publish({[segment.id]:current.assign(segment)})}
             else {if(partials.size>=8)partials.delete(partials.keys().next().value!);partials.set(segment.id,segment);publish({[segment.id]:current.attribution(segment)})}
           }catch{current.message('Some speaker labels are unavailable; transcript is retained.')}

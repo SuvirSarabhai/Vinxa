@@ -1,5 +1,5 @@
 import type { BrowserWindow } from 'electron'
-import type { RecordingConfig, AudioSourceName } from '../shared/contracts'
+import type { RecordingConfig, AudioSourceName, AudioFrameMetadata } from '../shared/contracts'
 import type { BackendEvents, RecordingBackend, RecordingEngine } from '../shared/phase2'
 import type { RecordingOwner, RecordingSpeechBridge } from './recording-speech-bridge'
 import { getAppSpeech } from './speech-service'
@@ -17,14 +17,21 @@ export function createSpeechBackend(window: BrowserWindow): RecordingBackend {
   let sessionEpochMs = 0
   let active = false
   let paused = false
+  let connecting: Promise<void> | undefined
+  let attachPrepared: ((generation?: number) => Promise<void>) | undefined
+  let connected = false
+  let attachmentGeneration = 0
+  let stopping = false
+  const preparingFrames: { source: AudioSourceName; pcm: Uint8Array; metadata: AudioFrameMetadata }[] = []
+  const saveWhilePreparing = speech?.configuration?.twoStage ?? false
   const endedSources=new Set<AudioSourceName>()
   let lastGeneration: number | undefined
   const listeners = new Set<(engine: RecordingEngine) => void>()
-  let engine: RecordingEngine = { ready: speech?.manager.ready ?? false,
+  let engine: RecordingEngine = { ready: speech?.manager.ready ?? false, captureWhilePreparing: saveWhilePreparing,
     message: speech ? 'Loading and warming the cached local speech model…' : 'Local speech is unavailable. Check the Python runtime and cached model, then restart Vinxa.' }
 
   const setEngine = (next: RecordingEngine): void => {
-    if (next.ready === engine.ready && next.message === engine.message) return
+    if (next.ready === engine.ready && next.message === engine.message && next.captureWhilePreparing === engine.captureWhilePreparing) return
     engine = next
     listeners.forEach((listener) => listener({ ...engine }))
   }
@@ -38,7 +45,7 @@ export function createSpeechBackend(window: BrowserWindow): RecordingBackend {
   const receive = (event: SpeechServiceEvent): void => {
     if (event.type === 'status') {
       const ready = speech?.manager.ready ?? false
-      setEngine({ ready, message: ready ? 'Local speech is ready. Audio is processed on this laptop.'
+      setEngine({ ready, captureWhilePreparing: saveWhilePreparing && event.status !== 'error', message: ready ? 'Local speech is ready. Audio is processed on this laptop.'
         : event.status === 'error' ? 'Local speech failed. Check the runtime/model and restart Vinxa.'
           : event.status === 'restarting' ? 'Restarting local speech. Some unfinalized words may be missing.'
             : 'Loading and warming the cached local speech model…' })
@@ -48,10 +55,13 @@ export function createSpeechBackend(window: BrowserWindow): RecordingBackend {
       }
       lastGeneration = event.generation
       if (event.metrics?.droppedSamples) callbacks?.notice(`Live transcription reported ${event.metrics.droppedSamples} samples of missing coverage. The separately saved audio may still contain them. Check system load and use a lighter multilingual model if needed.`)
-      if (event.status === 'error') fail('Local speech is unavailable. Capture has stopped; restart Vinxa after checking the runtime.')
+      if (event.status === 'error') {
+        if (saveWhilePreparing && active && !connected) callbacks?.notice('Speech preparation failed. Audio is still being saved for small refinement after Stop.')
+        else fail('Local speech is unavailable. Capture has stopped; restart Vinxa after checking the runtime.')
+      }
     } else if (event.type === 'error') {
       if (event.code === 'DIAGNOSTICS_FAILED') callbacks?.notice(event.message)
-      else if (!event.recoverable) fail(event.message)
+      else if (!event.recoverable && !(saveWhilePreparing && active && !connected)) fail(event.message)
       else { callbacks?.notice(event.message); if (event.code === 'SIDECAR_DISCONNECTED') callbacks?.discardPartials?.() }
     } else if (active && event.segment.meetingId === sessionId) {
       const receivedAt = performance.now()
@@ -74,11 +84,18 @@ export function createSpeechBackend(window: BrowserWindow): RecordingBackend {
   }
   const unsubscribe = speech?.subscribe(receive)
 
+  // The bridge is assigned by the asynchronous attachment callback. Read it in
+  // a separate function so startup's control-flow narrowing cannot treat it as
+  // permanently undefined when attachment fails after creating the bridge.
+  async function stopAttachedBridge(): Promise<void> {
+    await bridge?.stop()
+  }
+
   async function finishSources(): Promise<void> {
-    if (!capture || !bridge || !sessionId) return
+    if (!capture || !sessionId) return
     for (const [source, padding] of Object.entries(capture.finalPadding)) {
       if(endedSources.has(source as AudioSourceName))continue
-      await bridge.sourceEnd(sessionId, source as AudioSourceName, padding!)
+      if (connected) await bridge?.sourceEnd(sessionId, source as AudioSourceName, padding!)
       await callbacks?.sourceEnded?.(source as AudioSourceName, padding!)
       endedSources.add(source as AudioSourceName)
     }
@@ -90,14 +107,37 @@ export function createSpeechBackend(window: BrowserWindow): RecordingBackend {
     onEngine(listener) { listeners.add(listener); listener({ ...engine }); return () => listeners.delete(listener) },
     async start(config: RecordingConfig, id: string, events: BackendEvents, sessionStartMs = performance.now()) {
       if (capture || bridge || active) throw new Error('A live session is already present.')
-      if (!speech || !owner || !owner.hasConsent(id) || !speech.manager.ready) throw new Error(engine.message)
+      if (!speech || !owner || !owner.hasConsent(id) || (!speech.manager.ready && !engine.captureWhilePreparing)) throw new Error(engine.message)
       callbacks = events
       sessionId = id
       sessionEpochMs = sessionStartMs
       active = true
       paused = false
+      stopping = false
+      connected = false
+      preparingFrames.length = 0
+      const generation = ++attachmentGeneration
       endedSources.clear()
-      bridge = speech.createBridge(owner, window)
+      const attach = async (expectedGeneration = generation) => {
+        if (!speech.manager.ready) await speech.initialize()
+        if (!active || paused || stopping || expectedGeneration !== attachmentGeneration) return
+        const candidate = speech.createBridge(owner!, window)
+        bridge = candidate
+        await candidate.start({ sessionId: id, meetingId: id, model: speech.selectedModel,
+          language: speech.selectedLanguage, enabledSources: [
+            ...(config.microphoneEnabled ? ['mic' as const] : []), ...(config.systemAudioEnabled ? ['system' as const] : [])
+          ] })
+        if (!active || paused || stopping || expectedGeneration !== attachmentGeneration) {
+          await candidate.stop()
+          if (bridge === candidate) bridge = undefined
+          return
+        }
+        connected = true
+        for (const frame of preparingFrames.splice(0)) {
+          if (!candidate.frame(id, frame.source, frame.pcm, frame.metadata)) throw new Error('Speech rejected prepared audio.')
+        }
+      }
+      attachPrepared = attach
       const levels: Record<AudioSourceName, number | null> = { mic: null, system: null }
       capture = new RecordingCapture(async (source, pcm, metadata) => {
         // Start persistence and speech together. Disk latency must not delay
@@ -105,7 +145,22 @@ export function createSpeechBackend(window: BrowserWindow): RecordingBackend {
         // write before acknowledging it (bounded backpressure and errors).
         const saved = events.audioFrame?.(source, pcm, metadata)
         try {
-          if (!active || !bridge?.frame(id, source, pcm, metadata)) throw new Error('Speech rejected an audio frame.')
+          if (!active) throw new Error('Recording is inactive.')
+          if (connected) {
+            if (!bridge?.frame(id, source, pcm, metadata)) throw new Error('Speech rejected an audio frame.')
+          } else if (saveWhilePreparing) {
+            // Durable PCM is independent of warm-up. Keep only two seconds per
+            // source for fresh live captions; older audio is refined after Stop.
+            preparingFrames.push({ source, pcm: pcm.slice(), metadata: { ...metadata } })
+            const oldest = metadata.startSample - 32000
+            for (let i = preparingFrames.length - 1; i >= 0; i--) {
+              if (preparingFrames[i].source === source && preparingFrames[i].metadata.startSample <= oldest) {
+                speechDiagnostics.record('warmup_deferred_to_refinement', source, preparingFrames[i].pcm.length / 2,
+                  { startSample: preparingFrames[i].metadata.startSample })
+                preparingFrames.splice(i, 1)
+              }
+            }
+          } else throw new Error('Speech is not connected.')
         } finally {
           await saved
         }
@@ -113,38 +168,57 @@ export function createSpeechBackend(window: BrowserWindow): RecordingBackend {
         levels[source] = value
         events.levels(levels.mic, levels.system)
       }, fail,{notice:message=>events.notice(message),sourceLost:async(source,padding)=>{
-        if(!bridge||endedSources.has(source))return
+        if(endedSources.has(source))return
         endedSources.add(source)
-        await bridge.sourceEnd(id,source,padding)
+        if(connected)await bridge?.sourceEnd(id,source,padding)
         await events.sourceEnded?.(source,padding)
         levels[source]=null;events.levels(levels.mic,levels.system)
       }})
       try {
-        await bridge.start({ sessionId: id, meetingId: id, model: speech.selectedModel,
-          language: speech.selectedLanguage, enabledSources: [
-            ...(config.microphoneEnabled ? ['mic' as const] : []), ...(config.systemAudioEnabled ? ['system' as const] : [])
-          ] })
+        const cold = saveWhilePreparing && !speech.manager.ready
+        if (!cold) await attach()
         await capture.start(config, sessionStartMs)
-        events.notice('Live local transcription. Meeting-app mute does not mute Vinxa. Enabled audio sources are saved with this meeting.')
+        events.captureStarted?.()
+        if (cold) {
+          events.notice('Recording audio while speech prepares. Early live captions may be unavailable; small will transcribe the saved audio after Stop.')
+          connecting = attach().then(() => {
+            if (active && connected && generation === attachmentGeneration) events.notice('Live speech is ready. Audio from preparation was saved; any missing early captions will be refined after Stop.')
+          }).catch(() => {
+            if (active && !stopping && generation === attachmentGeneration) events.notice('Live speech could not start. Recording continues; saved audio will be refined after Stop.')
+          })
+        } else events.notice('Live local transcription. Meeting-app mute does not mute Vinxa. Enabled audio sources are saved with this meeting.')
       } catch (error) {
         active = false
         await capture.abort().catch(() => undefined)
-        await bridge.stop().catch(() => undefined)
+        await stopAttachedBridge().catch(() => undefined)
         capture = undefined; bridge = undefined; callbacks = undefined; sessionId = undefined
         throw error
       }
     },
     async pause() {
-      if (!active || !capture || !bridge || !sessionId) throw new Error('No live recording is active.')
-      await capture.stop()
-      await finishSources()
-      await bridge.pause(sessionId)
+      if (!active || !capture || !sessionId) throw new Error('No live recording is active.')
+      // If preparation is in progress, pausing still stops and saves devices.
+      const wasConnected = connected
+      if (!wasConnected) attachmentGeneration++
       paused = true
+      await capture.stop()
+      if (bridge && !wasConnected) await connecting
+      await finishSources()
+      if (wasConnected) await bridge?.pause(sessionId)
+      preparingFrames.length = 0
       callbacks?.levels(null, null)
     },
     async resume() {
-      if (!active || !paused || !capture || !bridge || !sessionId) throw new Error('No paused recording is active.')
-      await bridge.resume(sessionId)
+      if (!active || !paused || !capture || !sessionId) throw new Error('No paused recording is active.')
+      if (!connected) {
+        paused = false
+        const generation = attachmentGeneration
+        connecting = attachPrepared?.(generation).catch(() => {
+          if (active && !stopping && generation === attachmentGeneration) callbacks?.notice('Speech is unavailable. Audio is still saved for small refinement after Stop.')
+        })
+        if (speech?.manager.ready) await connecting
+        if (!connected) callbacks?.notice('Recording audio while speech prepares. Small will refine early audio after Stop.')
+      } else await bridge!.resume(sessionId)
       endedSources.clear()
       await capture.resume()
       paused = false
@@ -154,16 +228,22 @@ export function createSpeechBackend(window: BrowserWindow): RecordingBackend {
       capture.selectMicrophone(deviceId)
     },
     async stop() {
+      stopping = true
+      attachmentGeneration++
       try {
-        if (active && capture && bridge && sessionId && !paused) {
-          bridge.beginDrain(sessionId)
+        if (active && capture && sessionId && !paused) {
+          if (connected) bridge?.beginDrain(sessionId)
           await capture.stop()
+          if (bridge && !connected) await connecting
           await finishSources()
         }
       } finally {
         try { await bridge?.stop() }
         finally {
           active = false
+          connected = false
+          attachPrepared = undefined
+          preparingFrames.length = 0
           callbacks?.discardPartials?.()
           await capture?.abort().catch(() => undefined)
           callbacks?.levels(null, null)

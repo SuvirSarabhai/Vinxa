@@ -62,7 +62,7 @@ export function Setup({
       </header>
       <div className="setup-content">
         <p className="eyebrow">BEFORE YOU BEGIN</p>
-        <h1>Prepare local session</h1>
+        <h1>Prepare {snapshot.mode === 'online' ? 'online' : 'local'} session</h1>
         <p className="muted">Choose what to capture. Let everyone know before you start.</p>
         {snapshot.mode === 'demo' && (
           <p className="notice">
@@ -106,7 +106,7 @@ export function Setup({
             <label className="field">Microphone use
               <select aria-label="Microphone use" value={config.microphoneMode ?? 'isolated'} disabled={busy || !config.microphoneEnabled}
                 onChange={event => setConfig({...config, microphoneMode:event.target.value as 'isolated'|'shared'})}>
-                <option value="isolated">Only me — label microphone as You</option>
+                <option value="isolated">{snapshot.mode === 'online' ? 'Only me — one numbered speaker' : 'Only me — label microphone as You'}</option>
                 <option value="shared">Shared room — identify microphone speakers</option>
               </select>
             </label>
@@ -140,10 +140,11 @@ export function Setup({
           <section className="privacy-notice">
             <Icon name="shield" />
             <div>
-              <h2>Local processing</h2>
+              <h2>{snapshot.mode === 'online' ? 'Cloud speech processing' : 'Local processing'}</h2>
               <p>
                 {snapshot.mode === 'demo'
                   ? 'The sample runs locally without opening audio devices.'
+                  : snapshot.mode === 'online' ? 'Selected microphone and system audio will be sent to Deepgram for cloud transcription and speaker labeling. Audio and transcripts are also saved on this laptop. Cloud notes are a separate setting.'
                   : 'Selected audio and transcripts are saved on this laptop. Microphone and system audio are stored separately. Cloud notes use transcript text only when enabled in Settings.'}
               </p>
               <p>
@@ -196,7 +197,7 @@ export function Setup({
               type="submit"
               disabled={
                 busy ||
-                !snapshot.engine.ready ||
+                (!snapshot.engine.ready && !snapshot.engine.captureWhilePreparing) ||
                 !consent ||
                 !config.title.trim() ||
                 (!config.microphoneEnabled && !config.systemAudioEnabled)

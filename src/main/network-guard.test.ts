@@ -1,5 +1,13 @@
 import {it,expect,vi} from 'vitest'
 import {NetworkGuard} from './network-guard'
+it('authorizes cloud speech separately without opening renderer or offline network access',()=>{
+ const guard=new NetworkGuard()
+ expect(()=>guard.authorizeDeepgram(false)).toThrow('Offline')
+ guard.authorizeDeepgram(true)
+ expect(guard.status().allowedCloud).toBe(1)
+ expect(guard.allow('wss://api.deepgram.com/v1/listen')).toBe(false)
+ expect(guard.allow('https://api.deepgram.com/v1/listen',true)).toBe(false)
+})
 it('blocks external HTTP/HTTPS/WebSockets; allows loopback; counts without storing URLs',()=>{
  const guard=new NetworkGuard()
  for(const url of ['http://example.test','https://api.openai.com/v1/responses','wss://example.test'])expect(guard.allow(url,true)).toBe(false)

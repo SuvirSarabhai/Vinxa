@@ -1,3 +1,4 @@
+import { SpeechConnection } from './speech-connection'
 import { app, BrowserWindow, dialog, ipcMain, Menu, Tray, session } from 'electron'
 import { MeetingStore } from './db/repository'
 import { savedNotesSettings } from './insights/settings'
@@ -160,7 +161,7 @@ if (!hasLock) {
     createTray()
     createMainWindow()
     const store = !captureMode && process.env.VINXA_BACKEND !== 'demo' ? new MeetingStore(app.getPath('userData')) : undefined
-    if (mainWindow && (process.env.VINXA_BACKEND !== 'demo' || (captureMode && process.env.VINXA_CAPTURE_SPEECH === '1'))) {
+    if (mainWindow && new SpeechConnection(app.getPath('userData')).mode === 'offline' && (process.env.VINXA_BACKEND !== 'demo' || (captureMode && process.env.VINXA_CAPTURE_SPEECH === '1'))) {
       void initializeAppSpeech(mainWindow, store && savedNotesSettings(store).speechModel)
     }
     fixturePlayer = new FixturePlayer(

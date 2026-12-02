@@ -132,13 +132,15 @@ class SidecarServer:
             # Keep the heavier import out of the listening handshake path.
             from .streaming import StreamingPipeline
             if self.retained_engine is not None:
-                return StreamingPipeline(config, emit, engine=self.retained_engine, prewarmed=True)
+                scorers = {name: state.vad.scorer for name, state in self.pipeline.sources.items()}
+                return StreamingPipeline(config, emit, engine=self.retained_engine, prewarmed=True, scorers=scorers)
             return StreamingPipeline(config, emit)
         if self.retained_engine is None:
             return self.pipeline_factory(config, emit)
         from .streaming import StreamingPipeline
         if self.pipeline_factory is StreamingPipeline:
-            return StreamingPipeline(config, emit, engine=self.retained_engine, prewarmed=True)
+            scorers = {name: state.vad.scorer for name, state in self.pipeline.sources.items()}
+            return StreamingPipeline(config, emit, engine=self.retained_engine, prewarmed=True, scorers=scorers)
         pipeline = self.pipeline_factory(config, emit)
         pipeline.engine = self.retained_engine
         pipeline.prewarmed = True

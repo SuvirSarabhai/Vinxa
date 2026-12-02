@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 
 export interface AudioWindow {source:'mic'|'system';startSample:number;pcm:Buffer;queuedAt:number}
-const evidenceSchema=z.object({type:z.literal('evidence'),requestId:z.number().int(),speechMs:z.number().min(0).max(2000),
+export const evidenceSchema=z.object({type:z.literal('evidence'),requestId:z.number().int(),speechMs:z.number().min(0).max(2000),
   spans:z.array(z.tuple([z.number().int().min(0).max(32000),z.number().int().min(0).max(32000)])).max(64),
   embedding:z.array(z.number().finite()).min(16).max(1024).nullable(),inferenceMs:z.number().finite().nonnegative(),consistency:z.number().finite().optional(),
   rssMiB:z.number().finite().nonnegative().optional(),cpuSeconds:z.number().finite().nonnegative().optional()})

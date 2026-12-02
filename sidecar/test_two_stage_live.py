@@ -62,6 +62,7 @@ def test_long_two_stage_final_is_cropped_to_recent_window_and_reports_deferred_c
             state = pipeline.sources['mic']
             state.buffer.append(np.ones(320000, np.float32))
             state.current = Utterance('mic', 1, state.epoch, 0, LocalAgreement())
+            state.current.inferred_through = 16000
             await pipeline._schedule(state, True, 320000)
             queued = pipeline.queue.peek('mic')
             assert queued.end == 320000 and queued.start == 224000
@@ -70,6 +71,32 @@ def test_long_two_stage_final_is_cropped_to_recent_window_and_reports_deferred_c
             await pipeline._flush_events()
             assert any(e.get('code') == 'LIVE_COVERAGE_DEFERRED' for e in events)
             assert not any(e.get('code') == 'TRANSCRIPTION_BACKLOG' for e in events)
+        finally:
+            await pipeline.close()
+    asyncio.run(run())
+
+
+def test_first_utterance_onset_is_preserved_until_its_first_inference(monkeypatch):
+    monkeypatch.setenv('VINXA_POST_RECORDING_REFINEMENT', '1')
+    async def run():
+        async def emit(event):
+            pass
+        pipeline = StreamingPipeline(configuration(), emit, engine=Engine(), scorer_factory=EnergyScore)
+        try:
+            await pipeline.start()
+            pipeline.worker.cancel()
+            await asyncio.gather(pipeline.worker, return_exceptions=True)
+            state = pipeline.sources['mic']
+            state.buffer.append(np.ones(160000, np.float32))
+            state.current = Utterance('mic', 1, state.epoch, 0, LocalAgreement())
+            await pipeline._schedule(state, False, 160000)
+            queued = pipeline.queue.peek('mic')
+            assert (queued.start, queued.end) == (0, 96000)
+            pipeline._refresh_preview(state, queued)
+            assert queued.start == 0
+            state.current.inferred_through = 96000
+            pipeline._refresh_preview(state, queued)
+            assert queued.start == 64000 and queued.end == 160000
         finally:
             await pipeline.close()
     asyncio.run(run())
@@ -161,4 +188,39 @@ def test_deferred_stop_waits_for_running_native_call_before_refinement_can_start
             if stopping:
                 await stopping
             await pipeline.close()
+    asyncio.run(run())
+
+
+def test_prepared_vad_sessions_are_reset_and_reused_before_first_recording():
+    async def run():
+        class PreparedScore(EnergyScore):
+            def __init__(self):
+                self.warmups = 0
+            def warmup(self):
+                self.warmups += 1
+        scores = {}
+        def factory():
+            scorer = PreparedScore()
+            scores[len(scores)] = scorer
+            return scorer
+        async def emit(event):
+            pass
+        first = StreamingPipeline(configuration(), emit, engine=Engine(), scorer_factory=factory)
+        second = None
+        try:
+            await first.start()
+            prepared = {name: state.vad.scorer for name, state in first.sources.items()}
+            assert len(scores) == 2 and all(s.warmups == 1 for s in scores.values())
+            await first.close()
+            def forbidden():
+                raise AssertionError('VAD initialized again during session startup')
+            second = StreamingPipeline(configuration(), emit, engine=first.engine, prewarmed=True,
+                                       scorers=prepared, scorer_factory=forbidden)
+            await second.start()
+            assert all(second.sources[name].vad.scorer is scorer for name, scorer in prepared.items())
+            assert all(not state.vad.active and state.vad.cursor == 0 for state in second.sources.values())
+        finally:
+            await first.close()
+            if second:
+                await second.close()
     asyncio.run(run())

@@ -19,12 +19,12 @@ vi.mock('./audio/recording-capture', () => ({ RecordingCapture: class {
 
 const config = { title: 'Integration', microphoneEnabled: true, systemAudioEnabled: false, microphoneDeviceId: 'selected' }
 
-function setup() {
+function setup(cold = false) {
   const listeners = new Set<(event: SpeechServiceEvent) => void>()
-  const manager = { ready: true, start: vi.fn().mockResolvedValue(undefined), sendFrame: vi.fn().mockReturnValue(true),
+  const manager = { ready: !cold, start: vi.fn().mockResolvedValue(undefined), sendFrame: vi.fn().mockReturnValue(true),
     sourceEnd: vi.fn().mockResolvedValue(undefined), pause: vi.fn().mockResolvedValue(undefined),
     resume: vi.fn().mockResolvedValue(undefined), stop: vi.fn().mockResolvedValue(undefined) }
-  fake.service = { manager, selectedModel: 'base.en', selectedLanguage: 'en',
+  fake.service = { manager, selectedModel: 'base.en', selectedLanguage: 'en', configuration: { twoStage: cold },
     subscribe: (listener: (event: SpeechServiceEvent) => void) => { listeners.add(listener); return () => listeners.delete(listener) },
     createBridge: (owner: RecordingOwner) => new RecordingSpeechBridge(manager, owner) }
   const backend = createSpeechBackend({} as any)
@@ -37,6 +37,30 @@ function setup() {
 beforeEach(() => { fake.captures = [] })
 
 describe('speech backend with the real session controller and recording bridge', () => {
+  it.each([false, true])('saves early audio during preparation and handles Stop before readiness (stopEarly=%s)', async stopEarly => {
+    const test = setup(true)
+    let ready!: () => void
+    fake.service.initialize = vi.fn(() => new Promise<void>(resolve => { ready = () => { test.manager.ready = true; resolve() } }))
+    const saved = vi.fn().mockResolvedValue(undefined)
+    const events: BackendEvents = { transcript: vi.fn(), levels: vi.fn(), notice: vi.fn(), failure: vi.fn(), audioFrame: saved, sourceEnded: vi.fn() }
+    test.backend.bindOwner?.({ getState: () => 'recording', hasConsent: () => true })
+    await test.backend.start(config, 'recording', events)
+    expect(saved).toHaveBeenCalledOnce()
+    expect(test.manager.sendFrame).not.toHaveBeenCalled()
+    if (stopEarly) await test.backend.stop()
+    ready()
+    await vi.waitFor(() => expect(test.manager.start).toHaveBeenCalledTimes(stopEarly ? 0 : 1))
+    // Let the prepared attachment's continuation run even in the early-stop case.
+    await Promise.resolve(); await Promise.resolve()
+    if (stopEarly) expect(test.manager.sendFrame).not.toHaveBeenCalled()
+    else {
+      await vi.waitFor(() => expect(test.manager.sendFrame).toHaveBeenCalledOnce())
+      await test.backend.stop()
+    }
+    expect(events.failure).not.toHaveBeenCalled()
+    expect(events.sourceEnded).toHaveBeenCalledWith('mic', 7)
+    test.backend.dispose?.()
+  })
   it.each([false, true])('delivers PCM before disk completion but retains write failure/backpressure (reject=%s)', async (rejectWrite) => {
     const test = setup()
     let resolveWrite!: () => void

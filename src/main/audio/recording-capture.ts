@@ -25,6 +25,7 @@ interface Source {
 interface Run {
   sources: Source[]; partition: Electron.Session; ready: ReturnType<typeof deferred>
   done: ReturnType<typeof deferred>; monitor?: WindowsOutputMonitor
+  monitorAbort?: AbortController
   stopping: boolean; cleaned: boolean; error?: string
   startupTimer?: ReturnType<typeof setTimeout>; stopTimer?: ReturnType<typeof setTimeout>
   stoppingPromise?: Promise<void>
@@ -176,10 +177,18 @@ export class RecordingCapture {
       if (names.includes('system')) {
         const script = app.isPackaged ? join(process.resourcesPath, 'audio/default-output.ps1')
           : join(__dirname, '../../resources/audio/default-output.ps1')
-        run.monitor = await watchWindowsDefaultOutput(script,
+        run.monitorAbort = new AbortController()
+        // Endpoint-change observation is advisory. PowerShell cold compilation
+        // must not gate WASAPI acquisition or discard the meeting's first words.
+        void watchWindowsDefaultOutput(script,
           () => this.recovery?this.recovery.notice('Windows default output changed. Automatic switching is not supported. Pause and Resume to capture the new output; audio may be missing until then.'):this.fail(run, 'Windows default output changed. Start a new session on the new output.'),
-          () => this.recovery?this.recovery.notice('Windows output monitoring stopped. Check your output device; Pause and Resume to reconnect.'):this.fail(run, 'Windows output monitoring stopped. Start a new session.'))
-        if (run.cleaned) { await run.monitor.stop(); throw new Error('Capture startup was cancelled.') }
+          () => { if (!run.cleaned) this.recovery?.notice('Output-device change monitoring stopped. Capture continues; Pause and Resume if you change output devices.') },
+          run.monitorAbort.signal).then(async monitor => {
+            if (run.cleaned) await monitor.stop()
+            else run.monitor = monitor
+          }).catch(() => {
+            if (!run.cleaned) this.recovery?.notice('Output-device change monitoring is unavailable. Capture continues; Pause and Resume if you change output devices.')
+          })
       }
       run.startupTimer = setTimeout(() => this.fail(run, 'Audio startup timed out. Check audio permissions and devices.'), 20000)
       await Promise.all(run.sources.map((source) => {
@@ -249,6 +258,7 @@ export class RecordingCapture {
   private async cleanup(run: Run): Promise<void> {
     if (run.cleaned) return
     run.cleaned = true
+    run.monitorAbort?.abort()
     clearTimeout(run.startupTimer); clearTimeout(run.stopTimer)
     for (const source of run.sources) if (!source.window.isDestroyed()) source.window.destroy()
     for (const channel of [ipcChannels.captureClock, ipcChannels.captureReady, ipcChannels.captureFrame, ipcChannels.captureFinished]) ipcMain.removeHandler(channel)

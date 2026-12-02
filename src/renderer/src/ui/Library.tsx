@@ -31,7 +31,7 @@ function DemoLibrary({ snapshot }: { snapshot: Phase2Snapshot }) {
           </div>
           <p className="muted">
             {snapshot.segments.length} transcript entries ·{' '}
-            {snapshot.mode === 'demo' ? 'Written sample' : 'Local transcription'}
+            {snapshot.mode === 'demo' ? 'Written sample' : snapshot.mode === 'online' ? 'Deepgram transcription' : 'Local transcription'}
           </p>
           <div className="detail-tabs" role="tablist" aria-label="Meeting details">
             {['Transcript', 'Summary', 'Decisions', 'Action items'].map((name) => (

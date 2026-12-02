@@ -1,3 +1,4 @@
+import { speechConnectionUpdateSchema, speechConnectionViewSchema } from './speech-mode'
 import { z } from 'zod'
 
 export const phase5Channel = 'phase5:request'
@@ -10,6 +11,7 @@ export const speechTuningSchema = z.object({
 }).strict().refine(v => v.vadRelease <= v.vadThreshold, 'VAD release must not exceed onset')
 export const phase5RequestSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('overview') }).strict(),
+  z.object({ type: z.literal('speech-connection'), value: speechConnectionUpdateSchema }).strict(),
   z.object({ type: z.literal('detail'), id: z.string().uuid() }).strict(),
   z.object({ type: z.literal('bookmark') }).strict(),
   z.object({ type: z.literal('remove-bookmark'), id: z.string().uuid() }).strict(),
@@ -32,6 +34,7 @@ export const phase5ResultSchema = z.object({
   detecting: z.boolean().optional(), encryption: z.string().optional(),
   crm: z.array(z.object({ recordId: z.string(), endpoint: z.string(), status: z.string(), sentAt: z.number().nullable() })).optional(),
   speech: speechTuningSchema.optional(),
+  speechConnection: speechConnectionViewSchema.optional(),
   speechRuntime: z.object({
     twoStage: z.boolean().optional(),
     model: z.string(), language: z.string(), hotwords: z.string(), ready: z.boolean(),

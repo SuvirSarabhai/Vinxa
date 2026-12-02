@@ -27,6 +27,8 @@ import { editIntelligence, reviewIntelligence, undoIntelligence } from './db/int
 import { MeetingRefinement } from './refinement'
 import { runRefinementWorker } from './refinement-worker'
 import { getAppSpeech } from './speech-service'
+import { finishSpeakers } from './postprocess'
+import { refinementSettings } from './phase5/speech'
 
 export function installMeetings(window: BrowserWindow, recording: RecordingBackend, store: MeetingStore, onDeleted: (id: string) => void) {
   markInterrupted(store)
@@ -44,22 +46,30 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
   }
   const refinement = new MeetingRefinement(store, runRefinementWorker, changed)
   refinement.recover()
-  const notes = new MeetingNotesService(store, settings, changed, undefined, refinement)
+  const sourceRoot = process.env.VINXA_SIDECAR_SOURCE || app.getAppPath()
+  const notes = new MeetingNotesService(store, settings, changed, undefined, { ensure: async (id, signal) => {
+    await refinement.ensure(id, signal)
+    await finishSpeakers(store, id, sourceRoot, signal, changed)
+  } })
   const disk=new DiskSpace(store.userData,changed)
   const operations=new Set<string>()
   const pendingOperations=new Set<Promise<unknown>>()
-  const diarization=withDiarization(recording,store,changed,process.env.VINXA_SIDECAR_SOURCE || app.getAppPath())
+  const diarization=withDiarization(recording,store,changed,sourceRoot,undefined,()=>recording.mode === 'online' || (getAppSpeech()?.configuration.twoStage ?? false))
   const persisted=withMeetingPersistence(diarization.backend, store, notes, changed, undefined, id => {
     const speech = getAppSpeech()
-    if (speech?.configuration.twoStage) refinement.register(id, {
-      language: speech.selectedLanguage as 'en' | 'hi' | 'en-hi' | null, hotwords: speech.configuration.hotwords
-    })
+    if (recording.mode !== 'online' && speech?.configuration.twoStage) {
+      refinement.register(id, {
+        language: speech.selectedLanguage as 'en' | 'hi' | 'en-hi' | null, hotwords: speech.configuration.hotwords
+      })
+      store.db.prepare("INSERT INTO postprocess_stages(meetingId,stage,status) VALUES(?,'speakers','pending')").run(id)
+    }
   })
   const priority = withRecordingPriority(persisted, notes, () => operations.size > 0, () => {
     setImmediate(() => { if (!disposed) void queue.tick().catch(() => undefined) })
   })
   const backend = disk.wrap(priority.backend)
-  const queue=new NotesQueue(store,notes,changed,()=>!operations.size&&!priority.reserved&&!disposed)
+  const queue=new NotesQueue(store,notes,changed,()=>!operations.size&&!priority.reserved&&!disposed&&
+    (!getAppSpeech() || getAppSpeech()!.manager.ready || getAppSpeech()!.backgroundWorkAllowed))
   queue.start()
   void disk.check(2)
   async function exclusive<T>(id:string,operation:()=>Promise<T>,allowNotes=false):Promise<T>{
@@ -90,7 +100,7 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
     const value=settings.get(),cloud=value.provider==='openai'&&value.cloudEnabled
     const provider=value.provider==='ollama'?new OllamaNotesProvider(value.ollamaModel,5000):new OpenAINotesProvider(value.openaiModel,()=>settings.key(),()=>cloud,5000)
     const availability=await provider.available().catch(()=>({available:false,message:'Notes provider configuration is unavailable.'}))
-    return {localOnly:!cloud,provider:value.provider,...networkGuard.status(),
+    return {localOnly:!cloud && recording.mode !== 'online',provider:value.provider,...networkGuard.status(),
       pendingNotes:(store.db.prepare("SELECT COUNT(*) AS count FROM meetings WHERE notesStatus IN ('pending','processing') AND id NOT IN (SELECT meetingId FROM deletion_jobs)").get() as {count:number}).count,
       providerMessage:availability.message??(availability.available?'Notes provider is ready.':'Notes provider is unavailable.'),storageWarning:disk.warning,storageLocation:disk.location}
   })
@@ -118,13 +128,22 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
     if (priority.reserved || operations.size || deletionPending(store, command.id)) throw new Error('Finish recording or the current operation first.')
     if (store.meeting(command.id).recordingStatus !== 'completed') throw new Error('Finish saving the recording first.')
     const state = store.get(command.id).refinement?.status
-    if (!state || (command.action === 'retry' ? state !== 'failed' : !['pending', 'running', 'failed'].includes(state))) {
+    if (command.action === 'start' ? state && !['pending', 'failed', 'skipped'].includes(state)
+      : !state || (['retry', 'apply-reviewed'].includes(command.action) ? state !== 'failed' : !['pending', 'running', 'failed'].includes(state))) {
       throw new Error('This refinement operation is no longer available. Refresh the meeting.')
     }
     operations.add(command.id)
     const work = (async () => {
       await notes.cancel(command.id)
-      if (command.action === 'retry') refinement.retry(command.id)
+      if (command.action === 'start') {
+        if (!installedSpeechModel(process.resourcesPath, 'small')) throw new Error('Install the local small model before refining saved audio.')
+        refinement.request(command.id, refinementSettings(store.userData, getAppSpeech()))
+        if (recording.mode !== 'online' && !new DiarizationStore(store, command.id).registry().speakers.some(s => s.id.startsWith('dg-'))) {
+          store.db.prepare("INSERT OR IGNORE INTO postprocess_stages(meetingId,stage,status) VALUES(?,'speakers','pending')").run(command.id)
+        }
+      }
+      else if (command.action === 'retry') refinement.retry(command.id)
+      else if (command.action === 'apply-reviewed') await refinement.applyReviewed(command.id)
       else refinement.useLive(command.id)
       changed()
     })()
@@ -187,6 +206,15 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
     backend,
     changed,
     exclusive,
+    runBackground<T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
+      if (disposed || operations.size) return Promise.reject(new Error('Finish the current meeting operation before using Ask Vinxa.'))
+      return notes.runBackground(operation)
+    },
+    beginShutdown(): void {
+      // Cancel the shared queue before tools await their pending Ask requests.
+      // Keep SQLite open until all tool/meeting operations have settled.
+      void notes.close()
+    },
     async close() {
       disposed = true
       diarizationLifetime.abort()

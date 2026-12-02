@@ -10,10 +10,13 @@ import { z, ZodError } from 'zod'
 import { groundClaims } from './grounding'
 import { discussionNotes } from '../../shared/notes-format'
 import type { IntelligenceSection } from '../../shared/intelligence'
+import { createHash } from 'node:crypto'
+
+export interface NotesCheckpoint { get(key: string): unknown; put(key: string, value: CitedNotes): void }
 type TopicNote=NonNullable<CitedNotes['notes']>[number]
 
 export async function generateNotes(provider: NotesProvider, transcript: TranscriptSegment[], chunkCharacters: number, signal?: AbortSignal, language: 'en'|'hi'|'original' = 'en',
-  speakerNames:{mic:string;system:string;[id:string]:string}={mic:'You',system:'Remote'},section:IntelligenceSection|'all'='all'): Promise<NotesGenerationResult> {
+  speakerNames:{mic:string;system:string;[id:string]:string}={mic:'You',system:'Remote'},section:IntelligenceSection|'all'='all', checkpoint?: NotesCheckpoint): Promise<NotesGenerationResult> {
   const metrics: NotesGenerationResult['metrics'] = []
   try {
     signal?.throwIfAborted()
@@ -32,6 +35,13 @@ export async function generateNotes(provider: NotesProvider, transcript: Transcr
     async function validated(prompt: string, phase: string, allowed: Set<string>, requiredNotes: TopicNote[] = []): Promise<CitedNotes> {
       if (!allowed.size) throw new Error(phase + ': no supporting evidence is available for this notes request.')
       const allowedSourceIds = [...allowed]
+      const key = createHash('sha256').update(JSON.stringify([1, provider.name, provider.model, transcript,
+        speakerNames, language, section, prompt, allowedSourceIds, requiredNotes])).digest('hex')
+      const cached = citedNotesSchema.safeParse(checkpoint?.get(key))
+      if (cached.success && sourceIds(cached.data).every(id => allowed.has(id))) {
+        signal?.throwIfAborted()
+        return cached.data
+      }
       const referenceInstructions = '\nALLOWED_REFERENCE_IDS_JSON\n' + JSON.stringify(allowedSourceIds) +
         (section==='all'||section==='summary' ? '\nCopy reference strings exactly from this list. For a nonempty summary select one representative supporting reference. Do not output null for a nonempty summary.' : '\nCopy reference strings exactly from this list.')
       const responseSchema=section==='all' ? undefined : z.toJSONSchema(sectionResponseSchema(provider.name!=='openai',allowedSourceIds,section))
@@ -106,7 +116,9 @@ export async function generateNotes(provider: NotesProvider, transcript: Transcr
             }
             bullet.sourceIds.forEach(id=>retained.add(id))
           }
-          return citedNotesSchema.parse(grounded)
+          const accepted = citedNotesSchema.parse(grounded)
+          checkpoint?.put(key, accepted)
+          return accepted
         } catch (error) {
           if (!responded) metrics.push({ phase, durationMs: performance.now() - started, retries: attempt })
           if (!responded && !(error instanceof ZodError) && !(error instanceof InvalidProviderResponse)) throw error

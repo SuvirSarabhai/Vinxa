@@ -6,12 +6,14 @@ export interface WindowsOutputMonitor { stop(): Promise<void> }
 
 /** Observe Windows default render endpoints without opening a mic or changing routes. */
 export async function watchWindowsDefaultOutput(scriptPath: string, changed: () => void,
-  failed: (message: string) => void): Promise<WindowsOutputMonitor> {
+  failed: (message: string) => void, signal?: AbortSignal): Promise<WindowsOutputMonitor> {
+  signal?.throwIfAborted()
   if (process.platform !== 'win32') throw new Error('Windows output monitoring requires Windows')
   const systemRoot = process.env.SystemRoot
   if (!systemRoot) throw new Error('Windows output monitoring could not locate the Windows runtime')
   const script = await readFile(scriptPath, 'utf8')
     .catch(() => { throw new Error('Windows output monitor resource is missing or unreadable') })
+  signal?.throwIfAborted()
 
   return new Promise((resolve, reject) => {
     const child = spawn(join(systemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'),
@@ -53,6 +55,12 @@ export async function watchWindowsDefaultOutput(scriptPath: string, changed: () 
     }
 
     const startupTimer = setTimeout(() => fail('Windows output monitor startup timed out'), 10000)
+    const abort = () => {
+      if (state === 'starting') reject(new Error('Windows output monitoring cancelled'))
+      void terminate()
+    }
+    signal?.addEventListener('abort', abort, { once: true })
+    if (signal?.aborted) abort()
     child.stdin.on('error', () => {}) // A child that has exited can close this pipe before stop.
     child.stdout.setEncoding('utf8')
     child.stdout.on('data', (chunk: string) => {
@@ -88,6 +96,7 @@ export async function watchWindowsDefaultOutput(scriptPath: string, changed: () 
       // Spawn failure may not emit exit; close is emitted in both cases.
     })
     child.once('close', () => {
+      signal?.removeEventListener('abort', abort)
       const previous = state
       state = 'closed'
       clearTimeout(startupTimer)

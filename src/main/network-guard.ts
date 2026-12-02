@@ -27,6 +27,12 @@ export class NetworkGuard {
   try{this.persist?.(this.status())}catch{return false}
   return allowed
  }
+ /** Main-process speech transport only. Renderer requests remain blocked. */
+ authorizeDeepgram(enabled:boolean):void {
+  if(!enabled)throw new Error('Deepgram is disabled in Offline mode.')
+  this.counters.allowedCloud++
+  this.persist?.(this.status())
+ }
  install(session:Session):void{
   session.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*','ws://*/*','wss://*/*']},(details,callback)=>{
    callback({cancel:!this.allow(details.url)})

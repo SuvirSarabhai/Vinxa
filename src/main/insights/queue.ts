@@ -4,15 +4,19 @@ export class NotesQueue {
  private timer?:ReturnType<typeof setInterval>
  private work?:Promise<void>
  private closed=false
+ private rerun=false
  constructor(private readonly store:MeetingStore,private readonly notes:Pick<MeetingNotesService,'generate'|'isRunning'>,
   private readonly changed:()=>void,private readonly canRun=()=>true,private readonly now=Date.now){}
  start():void{
-  this.timer=setInterval(()=>void this.tick().catch(()=>undefined),30000);this.timer.unref()
+  this.timer=setInterval(()=>void this.tick().catch(()=>undefined),5000);this.timer.unref()
   void this.tick().catch(()=>undefined)
  }
  tick():Promise<void>{
-  if(this.work)return this.work
-  this.work=this.process().finally(()=>{this.work=undefined})
+  if(this.work){this.rerun=true;return this.work}
+  this.work=this.process().finally(()=>{
+   this.work=undefined
+   if(this.rerun&&!this.closed){this.rerun=false;queueMicrotask(()=>void this.tick().catch(()=>undefined))}
+  })
   return this.work
  }
  retry():void{
@@ -26,7 +30,7 @@ export class NotesQueue {
   if(this.closed||!this.canRun()||this.notes.isRunning())return
   if(this.store.db.prepare("SELECT 1 FROM meetings WHERE recordingStatus IN ('recording','paused','stopping','processing')").get())return
   this.store.db.prepare("INSERT OR IGNORE INTO notes_queue(meetingId) SELECT id FROM meetings WHERE recordingStatus='completed' AND notesStatus='pending' AND id NOT IN (SELECT meetingId FROM deletion_jobs)").run()
-  const rows=this.store.db.prepare("SELECT q.meetingId,q.attempts FROM notes_queue q JOIN meetings m ON m.id=q.meetingId WHERE m.recordingStatus='completed' AND m.notesStatus='pending' AND q.nextAt<=? AND m.id NOT IN (SELECT meetingId FROM deletion_jobs) ORDER BY q.nextAt,m.startedAt LIMIT 1").all(this.now()) as {meetingId:string;attempts:number}[]
+  const rows=this.store.db.prepare("SELECT q.meetingId,q.attempts FROM notes_queue q JOIN meetings m ON m.id=q.meetingId WHERE m.recordingStatus='completed' AND m.notesStatus='pending' AND q.nextAt<=? AND m.id NOT IN (SELECT meetingId FROM deletion_jobs) ORDER BY m.startedAt DESC,q.nextAt,m.id LIMIT 1").all(this.now()) as {meetingId:string;attempts:number}[]
   for(const row of rows){
    if(this.closed||!this.canRun())return
    const attempts=Math.min(row.attempts+1,3)

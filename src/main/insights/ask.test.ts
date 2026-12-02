@@ -26,6 +26,17 @@ function model(content:unknown={status:'answered',markdown:'# Plan\n\nNavya will
 afterEach(()=>{for(const s of stores.splice(0))if(s.db.open)s.close();for(const f of folders.splice(0))rmSync(f,{recursive:true,force:true})})
 
 describe('Ask Vinxa evidence and injection boundaries',()=>{
+  it('passes recording cancellation through both provider boundaries and rejects late answers', async () => {
+    const {store}=fixture(), controller=new AbortController()
+    const provider=model()
+    provider.generate.mockImplementationOnce(async request=>{
+      expect(request.signal).toBe(controller.signal)
+      controller.abort()
+      return {content:JSON.stringify({status:'answered',markdown:'Late answer',citationIds:['1']}),metrics:{durationMs:1}}
+    })
+    await expect(answerMeetings(store,{type:'ask',question:'Vinxa'},provider,controller.signal)).rejects.toThrow()
+    expect(provider.available).toHaveBeenCalledWith(controller.signal)
+  })
   it('retrieves across meetings, supplies only three turns and produces structured real citations',async()=>{
     const {store}=fixture(), provider=model()
     const history=Array.from({length:4},(_,i)=>({question:'Vinxa question '+i,answer:'Prior answer '+i}))

@@ -20,6 +20,8 @@ from .sample_accounting import SampleAccounting
 from .scheduling import FairQueue
 from .final_spool import FinalSpool
 from .vad import SileroScorer, VadGate, VadSettings
+from .live_chunks import BacklogPolicy, LiveChunkQueue, quiet_cut
+from .performance_log import PerformanceLog
 
 
 @dataclass(frozen=True)
@@ -75,6 +77,7 @@ class Utterance:
     # Progress through a fully decoded but empty live window is independent of
     # committed text. Finals may still revisit its audio; this is not a commit.
     preview_scanned_through: int = 0
+    inferred_through: int = 0
 
 
 @dataclass
@@ -122,21 +125,28 @@ class SourceState:
 
 
 class StreamingPipeline:
-    def __init__(self, config, emit, *, settings=None, engine=None, scorer_factory=SileroScorer, prewarmed=False):
+    def __init__(self, config, emit, *, settings=None, engine=None, scorer_factory=SileroScorer, prewarmed=False, scorers=None):
         self.config, self.emit = config, emit
         self.prewarmed = prewarmed
         self.settings = settings or StreamingSettings.environment()
         self.engine = engine or SpeechEngine(config["model"], cpu_threads=self.settings.cpu_threads, local_files_only=True,
                                             model_path=os.environ.get("VINXA_SPEECH_MODEL_PATH") or None)
         self.scorer_factory = scorer_factory
+        self.prepared_scorers = scorers or {}
         self.diagnostics = Diagnostics()
         self.dedup = EchoDeduplicator()
         self.last_dequeued = {}
         self.sources = {}
         self.final_spool = FinalSpool(config['sessionId'], root=os.environ.get('VINXA_INFERENCE_SPOOL_ROOT'))
         self.post_refinement = os.environ.get('VINXA_POST_RECORDING_REFINEMENT') == '1'
-        self.queue = FairQueue(config["enabledSources"], self.settings.queue_per_source,
-                               spool=self.final_spool, latest_only=self.post_refinement)
+        self.text_only = self.post_refinement and os.environ.get('VINXA_LIVE_TEXT_ONLY') == '1'
+        self.backlog = BacklogPolicy(float(os.environ.get('VINXA_LIVE_SOFT_BACKLOG_SECONDS', '3')),
+                                     float(os.environ.get('VINXA_LIVE_HARD_BACKLOG_SECONDS', '8')))
+        self.live_gaps = {}
+        self.performance = PerformanceLog() if self.text_only else None
+        self.queue = (LiveChunkQueue(config['enabledSources'], self.settings.queue_per_source, coalesce_samples=64000) if self.text_only else
+                      FairQueue(config["enabledSources"], self.settings.queue_per_source,
+                                spool=self.final_spool, latest_only=self.post_refinement))
         self.queue.observe = self._observe_queue
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="vinxa-inference")
         self.worker = None
@@ -158,6 +168,8 @@ class StreamingPipeline:
     def _observe_queue(self, stage, job):
         if stage == 'queue_deferred_to_refinement':
             self.live_jobs_deferred += 1
+            if self.text_only:
+                self._live_gap(job.source, job.start, job.end, 'queue_capacity')
         self.diagnostics.record(stage, job.source, job.end - job.start, start=job.start, end=job.end,
                                 utterance=job.utterance.number, final=job.final,
                                 age_ms=(monotonic() - job.created) * 1000, queue_depth=self.queue.depth)
@@ -235,23 +247,50 @@ class StreamingPipeline:
         loop = asyncio.get_running_loop()
         self.sender = asyncio.create_task(self._send_events())
         failure_code = "MODEL_LOAD_FAILED"
+        prepared_at = monotonic()
+        if self.performance:
+            self.performance.record('configuration', model=self.config['model'], language=self.config['language'],
+                compute_type='int8', device='cpu', cpu_threads=self.settings.cpu_threads, num_workers=1,
+                beam_size=1, temperature=0, condition_on_previous_text=False, without_timestamps=True,
+                word_timestamps=False, vad_filter=False, upstream_vad=True, initial_prompt=False,
+                hotwords_count=sum(bool(word.strip()) for word in (getattr(self.engine, 'hotwords', '') or '').split(',')),
+                soft_backlog=self.backlog.soft, hard_backlog=self.backlog.hard, prewarmed=self.prewarmed)
         try:
             if not self.prewarmed:
                 await self.status("loading")
                 await loop.run_in_executor(self.executor, self.engine.load)
+                if self.performance:
+                    self.performance.record('model_loaded', seconds=monotonic() - prepared_at)
             if self.closed:
                 return
             failure_code = "WARMUP_FAILED"
             if not self.prewarmed:
                 await self.status("warming-up")
                 await loop.run_in_executor(self.executor, partial(self.engine.warmup, language=self.config["language"]))
-            scorers = await loop.run_in_executor(self.executor, lambda: {s: self.scorer_factory() for s in self.config["enabledSources"]})
+                if self.performance:
+                    self.performance.record('model_warmed', since_start_seconds=monotonic() - prepared_at)
+            def prepare_scorers():
+                result = {}
+                for source in self.config['enabledSources']:
+                    scorer = self.prepared_scorers.get(source)
+                    if scorer is None:
+                        scorer = self.scorer_factory()
+                        # Exercise ONNX once before any real source frames.
+                        warmup = getattr(scorer, 'warmup', None)
+                        if warmup:
+                            warmup()
+                    scorer.reset()
+                    result[source] = scorer
+                return result
+            scorers = await loop.run_in_executor(self.executor, prepare_scorers)
             if self.closed:
                 return
             self.sources = {s: SourceState(s, self.settings, scorer) for s, scorer in scorers.items()}
             for state in self.sources.values():
                 state.consumer = asyncio.create_task(self._consume(state))
             self.ready = True
+            if self.performance:
+                self.performance.record('ready', since_start_seconds=monotonic() - prepared_at)
             self.worker = asyncio.create_task(self._run())
             self.lag_monitor = asyncio.create_task(self._monitor_lag())
             await self.status("ready")
@@ -460,7 +499,7 @@ class StreamingPipeline:
                                     buffer_end=state.buffer.end, evicted_samples=dropped)
             if dropped:
                 self.diagnostics.record("buffer_evicted", state.source, dropped)
-            if dropped and state.current and state.current.agreement.committed_through < state.buffer.start:
+            if dropped and state.current and not self.text_only and state.current.agreement.committed_through < state.buffer.start:
                 await self._loss(state, max(state.current.start, state.current.agreement.committed_through),
                                  state.buffer.start, "Uncommitted audio exceeded the bounded buffer")
             if not self.paused and not self.closed:
@@ -473,7 +512,8 @@ class StreamingPipeline:
                 # Keep capture cadence independent of the preceding inference.
                 # The single worker and coalescing queue already bound compute;
                 # adding up to three seconds here delays otherwise-idle work.
-                interval = min(self.settings.interval, 0.6) if first_pass else self.settings.interval
+                interval = (self.backlog.chunk_seconds(self._live_age()) if self.text_only else
+                            min(self.settings.interval, 0.6) if first_pass else self.settings.interval)
                 if state.buffer.end - state.current.last_pass_sample >= interval * 16000:
                     await self._schedule(state, False, state.buffer.end)
             self.diagnostics.record("ingest_processing", state.source, duration_ms=(monotonic() - started) * 1000)
@@ -500,6 +540,9 @@ class StreamingPipeline:
                 state.current = None
 
     async def _schedule(self, state, final, end):
+        if self.text_only:
+            await self._schedule_live(state, final, end)
+            return
         utterance = state.current
         if utterance is None:
             return
@@ -515,8 +558,14 @@ class StreamingPipeline:
         if self.post_refinement:
             # Caption freshness takes priority. The complete original WAV, not
             # this ring buffer or caption queue, is the small model's input.
-            end = observed_end
-            start = max(start, end - round(self.settings.window_seconds * 16000))
+            window = round(self.settings.window_seconds * 16000)
+            if utterance.inferred_through <= utterance.start:
+                # Protect a new turn's onset until it has actually been decoded.
+                # A queued snapshot is not evidence that those words were seen.
+                end = min(observed_end, start + window)
+            else:
+                end = observed_end
+                start = max(start, end - window)
         samples, start = state.buffer.snapshot(start, end)
         if not len(samples):
             return
@@ -707,7 +756,7 @@ class StreamingPipeline:
         start = max(job.start, job.utterance.agreement.committed_through -
                     round(self.settings.overlap_seconds * 16000),
                     job.utterance.preview_scanned_through - round(self.settings.overlap_seconds * 16000))
-        if job.preview_only or self.post_refinement:
+        if job.preview_only or (self.post_refinement and job.utterance.inferred_through > job.utterance.start):
             # Speculative previews and two-stage captions prefer current speech.
             # Only two-stage mode delegates missed history to the saved WAV.
             start = max(start, state.buffer.start,
@@ -802,6 +851,9 @@ class StreamingPipeline:
             await asyncio.gather(sender, return_exceptions=True)
 
     async def _run(self):
+        if self.text_only:
+            await self._run_live()
+            return
         try:
             while not self.closed:
                 job = await self.queue.get()
@@ -864,6 +916,8 @@ class StreamingPipeline:
                               "worker_complete": getattr(result, "completed_monotonic_seconds", 0),
                               "duration_ms": result.inference_seconds * 1000, "queue_wait_ms": wait_ms}
                 if not self.closed and not self.paused and utterance.epoch == state.epoch:
+                    for part in job.parts or (job,):
+                        part.utterance.inferred_through = max(part.utterance.inferred_through, part.end)
                     await self._promote_completed_preview(job, result.words)
                     words = [word for word in result.words if word.end > state.final_through]
                     if job.preview_only:
@@ -902,6 +956,138 @@ class StreamingPipeline:
             if not self.emission_failed:
                 await self.error("INFERENCE_FAILED", "Local inference worker failed", False)
                 await self.status("error")
+
+    def _live_age(self):
+        return self._job_delay(self.current_job)[0] if self.current_job is not None else 0.0
+
+    def _live_gap(self, source, start, end, reason):
+        if end <= start:
+            return
+        # Coalesce only adjacent intervals; bounded queue events are drained at
+        # each capture scheduling step. Each exact interval also reaches disk.
+        spans = self.live_gaps.setdefault(source, [])
+        if spans and spans[-1][1] == start:
+            spans[-1] = (spans[-1][0], end)
+        else:
+            spans.append((start, end))
+        if self.performance:
+            self.performance.record('live_gap', source=source, start_sample=start, end_sample=end, reason=reason)
+        self.diagnostics.record('live_coverage_deferred', source, end - start, start=start, end=end)
+
+    async def _flush_live_gaps(self):
+        gaps, self.live_gaps = self.live_gaps, {}
+        for source, spans in gaps.items():
+            for start, end in spans:
+                await self.error('LIVE_COVERAGE_DEFERRED',
+                    f'{source} live captions skipped {start / 16000:.1f}–{end / 16000:.1f}s. '
+                    'Original audio is saved separately; small refinement will process it after Stop.')
+
+    async def _schedule_live(self, state, final, end):
+        turn = state.current
+        if turn is None:
+            return
+        start = max(turn.start, turn.last_pass_sample)
+        if start < state.buffer.start:
+            self._live_gap(state.source, start, min(end, state.buffer.start), 'buffer_eviction')
+            start = state.buffer.start
+        maximum = round(self.backlog.chunk_seconds(self._live_age()) * 16000)
+        while end > start:
+            available = end - start
+            if not final and available < maximum:
+                break
+            right = min(end, start + maximum)
+            samples, actual_start = state.buffer.snapshot(start, right)
+            if not len(samples):
+                break
+            if available >= maximum:
+                cut = quiet_cut(samples, max(1, maximum - 3200), maximum)
+                right = actual_start + cut
+                samples = samples[:cut]
+            provenance = tuple(dict(frame) for frame in state.frame_history
+                if frame['startSample'] < right and frame['startSample'] + frame['sampleCount'] > actual_start)
+            # Immutable disjoint chunks: neither queueing nor inference may
+            # extend this snapshot or revisit its preceding audio.
+            job = Job(turn, samples.copy(), actual_start, right, True, frames=provenance)
+            if not self.queue.put(job):
+                self._live_gap(state.source, actual_start, right, 'closed_queue')
+            turn.last_pass_sample = right
+            start = right
+            self.idle.clear()
+        await self._flush_live_gaps()
+
+    async def _run_live(self):
+        try:
+            while not self.closed:
+                job = await self.queue.get()
+                if job is None:
+                    break
+                state = self.sources[job.source]
+                if job.utterance.epoch != state.epoch:
+                    continue
+                age, _ = self._job_delay(job)
+                if self.backlog.stale(age):
+                    self._live_gap(job.source, job.start, job.end, 'hard_backlog')
+                    await self._flush_live_gaps()
+                    self._refresh_idle()
+                    continue
+                self.busy, self.current_job = True, job
+                started = monotonic()
+                wait = started - job.created
+                result = await asyncio.get_running_loop().run_in_executor(self.executor,
+                    partial(self.engine.transcribe_live, job.samples, language=self.config['language']))
+                elapsed = monotonic() - started
+                self.inference_seconds = elapsed
+                age, timed = self._job_delay(job)
+                job.timing = {'worker_start': result.started_monotonic_seconds,
+                    'worker_complete': result.completed_monotonic_seconds,
+                    'duration_ms': elapsed * 1000, 'queue_wait_ms': wait * 1000}
+                state.accounting.infer(job.start, job.end)
+                self.performance.record('inference', source=job.source, start_sample=job.start,
+                    end_sample=job.end, audio_seconds=len(job.samples) / 16000, queue_wait_seconds=wait,
+                    inference_seconds=elapsed, rtf=elapsed / (len(job.samples) / 16000),
+                    backlog_seconds=age, capture_timed=timed, language=result.language,
+                    language_probability=result.language_probability, temperature_fallbacks=0,
+                    filtered_segments=result.segments_filtered, has_text=bool(result.text))
+                self.diagnostics.record('inference_complete', job.source, len(job.samples),
+                    start=job.start, end=job.end, wall_ms=elapsed * 1000, duration_ms=elapsed * 1000,
+                    queue_wait_ms=wait * 1000, alignment_ms=0, segments_filtered=result.segments_filtered)
+                if not self.closed and not self.paused and job.utterance.epoch == state.epoch:
+                    if result.text:
+                        identity = f"{self.config['sessionId']}:{self.config['generation']}:{job.source}:chunk:{job.start}"
+                        timing = self._event_timing(job, job.start, job.end)
+                        event = {'source': job.source, 'id': identity, 'text': result.text,
+                                 'startMs': round(job.start / 16), 'endMs': round(job.end / 16),
+                                 **({'timing': timing} if timing else {})}
+                        keep, reason = self.dedup.inspect({'type': 'final', **event})
+                        self.diagnostics.record('dedup_' + reason, job.source)
+                        if not keep:
+                            event['text'] = ''
+                        # Final here means persisted live hypothesis, not small's
+                        # accurate final pass. No fabricated word timestamps.
+                        await self._emit({'type': 'partial', **event})
+                        await self._emit({'type': 'final', **event})
+                    else:
+                        self._live_gap(job.source, job.start, job.end, 'no_accepted_text')
+                    state.final_through = max(state.final_through, job.end)
+                    await self._warn_if_slow(age, audio_age=timed)
+                    await self._flush_live_gaps()
+                    await self.status('listening', metrics={'source': job.source,
+                        'inferenceMs': elapsed * 1000, 'queueWaitMs': wait * 1000,
+                        'queueDepth': self.queue.depth, 'droppedSamples': 0})
+                self.busy, self.current_job = False, None
+                self._retire_coverage(state)
+                self._refresh_idle()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self.failed, self.ready = True, False
+            self.queue.clear()
+            self.busy, self.current_job = False, None
+            self._refresh_idle()
+            if not self.emission_failed:
+                await self._flush_live_gaps()
+                await self.error('INFERENCE_FAILED', 'Live text inference failed. Saved audio is retained for refinement.', False)
+                await self.status('error')
 
     def _retire_coverage(self, state):
         starts = [state.buffer.start]
@@ -993,6 +1179,10 @@ class StreamingPipeline:
             self.queue.clear()
             for state in self.sources.values():
                 state.epoch += 1
+            if self.text_only:
+                if self.current_job:
+                    self._live_gap(self.current_job.source, self.current_job.start, self.current_job.end, 'stop_deadline')
+                await self._flush_live_gaps()
             await self.error('LIVE_FINALIZATION_DEFERRED',
                 'Some live captions were unfinished at Stop or Pause. Saved audio is retained for small refinement after Stop.')
 
@@ -1037,6 +1227,8 @@ class StreamingPipeline:
             for state in self.sources.values():
                 if not self.emission_failed:
                     await self._report_input_drops(state)
+            if self.text_only and not self.emission_failed:
+                await self._flush_live_gaps()
             if not self.emission_failed:
                 await self._flush_events()
         except ProtocolError:

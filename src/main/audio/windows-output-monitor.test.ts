@@ -7,7 +7,7 @@ vi.mock('node:fs/promises', () => ({ readFile: fake.readFile }))
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.restoreAllMocks(); vi.resetAllMocks() })
 
-async function start() {
+async function start(signal?: AbortSignal) {
   vi.useFakeTimers()
   vi.spyOn(process, 'platform', 'get').mockReturnValue('win32')
   vi.stubEnv('SystemRoot', 'C:\\Windows')
@@ -20,13 +20,27 @@ async function start() {
   fake.readFile.mockResolvedValue('trusted bundled monitor script')
   const changed = vi.fn(), failed = vi.fn()
   const { watchWindowsDefaultOutput } = await import('./windows-output-monitor')
-  const ready = watchWindowsDefaultOutput('monitor.ps1', changed, failed)
+  const ready = watchWindowsDefaultOutput('monitor.ps1', changed, failed, signal)
   await Promise.resolve()
   await Promise.resolve()
   return { child, changed, failed, ready }
 }
 
 describe('Windows default-output monitor lifecycle', () => {
+  it('cancels pending preparation and ignores late readiness', async () => {
+    const controller = new AbortController()
+    const { child, ready, failed, changed } = await start(controller.signal)
+    const rejected = expect(ready).rejects.toThrow('cancelled')
+    controller.abort()
+    child.stdout.emit('data', 'ready\nchanged\n')
+    expect(failed).not.toHaveBeenCalled()
+    expect(changed).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(child.kill).toHaveBeenCalledOnce()
+    child.emit('close', 0)
+    await rejected
+    expect(vi.getTimerCount()).toBe(0)
+  })
   it('waits for readiness, handles split lines, reports a change once and cleans up', async () => {
     const { child, changed, failed, ready } = await start()
     child.stdout.emit('data', 'rea')

@@ -7,7 +7,13 @@ import { DiarizationStore } from './diarization/store'
 export const refinementConfigSchema = z.object({ language: z.enum(['en', 'hi', 'en-hi']).nullable(),
   hotwords: z.string().max(200).refine(v => !v.includes('\0')) })
 export type RefinementConfig = z.infer<typeof refinementConfigSchema>
-export interface RefinementRequest extends RefinementConfig { inputs: Partial<Record<'mic' | 'system', string>> }
+export const refinementCheckpointSchema = z.object({ source: z.enum(['mic', 'system']), key: z.string().regex(/^[a-f0-9]{64}$/),
+  value: z.object({ words: z.array(z.object({ text: z.string().max(1000), start: z.number().int().nonnegative(),
+    end: z.number().int().positive().max(16000 * 3600) }).refine(v => v.end > v.start)).max(2000),
+    inference_seconds: z.number().finite().nonnegative(), segments_filtered: z.number().int().nonnegative(),
+    words_outside_window: z.number().int().nonnegative() }) })
+export type RefinementCheckpoint = z.infer<typeof refinementCheckpointSchema>
+export interface RefinementRequest extends RefinementConfig { inputs: Partial<Record<'mic' | 'system', string>>; checkpoints?: RefinementCheckpoint[] }
 const segment = z.object({ text: z.string().trim().min(1).max(10000), start_ms: z.number().int().nonnegative(),
   end_ms: z.number().int().positive() }).refine(v => v.end_ms > v.start_ms)
 const source = z.object({ status: z.enum(['completed', 'needs_review', 'silent_or_empty']),
@@ -16,8 +22,10 @@ const source = z.object({ status: z.enum(['completed', 'needs_review', 'silent_o
 export const refinementResultSchema = z.object({ version: z.literal(1), model: z.literal('small'),
   sources: z.object({ mic: source.optional(), system: source.optional() }),
   processingSeconds: z.number().nonnegative().finite() })
-export type RefinementRunner = (request: RefinementRequest, signal: AbortSignal) => Promise<unknown>
-type Job = { status: string; config: string; originalTranscript: string | null; message: string }
+export interface RefinementProgress { source: 'mic' | 'system'; phase: 'preparing' | 'transcribing'; completed: number; total: number }
+export type RefinementRunner = (request: RefinementRequest, signal: AbortSignal, progress?: (value: RefinementProgress) => void,
+  checkpoint?: (value: RefinementCheckpoint) => void) => Promise<unknown>
+type Job = { status: string; config: string; originalTranscript: string | null; message: string; result: string | null }
 export class RefinementError extends Error {}
 
 /** Runs within the notes service's serialized, abortable recording-priority queue. */
@@ -47,6 +55,16 @@ export class MeetingRefinement {
     this.store.db.prepare('DELETE FROM notes_queue WHERE meetingId=?').run(id)
     this.store.notesStatus(id, 'pending', 'Waiting for small refinement before notes.')
   }
+  request(id: string, config: RefinementConfig): void {
+    if (this.store.meeting(id).recordingStatus !== 'completed') throw new Error('Finish saving or recover the recording first.')
+    if (this.store.get(id).insights) throw new Error('Existing notes reference this transcript and are retained. Refinement cannot replace their source text.')
+    const job = this.job(id)
+    if (job && ['running', 'completed'].includes(job.status)) throw new Error('Refinement is already running or completed.')
+    if (!job) this.register(id, config)
+    this.state(id, 'pending', 'Small refinement queued for the saved audio. Progress will appear here; Ollama is not required for transcription.')
+    this.store.db.prepare('DELETE FROM notes_queue WHERE meetingId=?').run(id)
+    this.store.notesStatus(id, 'pending', 'Waiting for small refinement before notes.')
+  }
   useLive(id: string): void {
     const job = this.job(id)
     if (!job || ['completed', 'skipped'].includes(job.status)) throw new Error('Refinement has already finished.')
@@ -54,13 +72,21 @@ export class MeetingRefinement {
     this.store.db.prepare('DELETE FROM notes_queue WHERE meetingId=?').run(id)
     this.store.notesStatus(id, 'pending', 'Generating notes from the saved live transcript.')
   }
-  async ensure(id: string, signal: AbortSignal): Promise<void> {
+  async applyReviewed(id: string): Promise<void> {
+    await this.ensure(id, new AbortController().signal, true)
+    this.store.db.prepare('DELETE FROM notes_queue WHERE meetingId=?').run(id)
+    this.store.notesStatus(id, 'pending', 'Reviewed refinement saved. Notes are queued.')
+    this.changed()
+  }
+  async ensure(id: string, signal: AbortSignal, reviewed = false): Promise<void> {
     const job = this.job(id)
+    if (reviewed && (!job || job.status !== 'failed' || !job.result)) throw new RefinementError('No completed refinement candidate is available to review.')
     if (!job || ['completed', 'skipped'].includes(job.status)) return
-    if (job.status === 'failed') throw new RefinementError(job.message)
+    if (job.status === 'failed' && !reviewed) throw new RefinementError(job.message)
     signal.throwIfAborted()
     const baseline = this.store.transcript(id)
     const fingerprint = JSON.stringify(baseline)
+    if (reviewed && (JSON.parse(job.result!).baselineFingerprint ?? job.originalTranscript) !== fingerprint) throw new RefinementError('The transcript or speaker labels changed. Run refinement again before applying its candidate.')
     this.store.db.prepare('UPDATE meeting_refinements SET originalTranscript=COALESCE(originalTranscript,?) WHERE meetingId=?')
       .run(fingerprint, id)
     this.state(id, 'running', 'Small is refining the saved audio. Live transcript export remains available.')
@@ -81,16 +107,33 @@ export class MeetingRefinement {
       }
       if (!Object.keys(inputs).length) throw new Error('No saved audio is available.')
       signal.throwIfAborted()
-      const result = refinementResultSchema.parse(await this.runner({ ...refinementConfigSchema.parse(JSON.parse(job.config)), inputs }, signal))
+      const checkpoints = (this.store.db.prepare('SELECT source,key,value FROM refinement_chunks WHERE meetingId=?').all(id) as
+        { source: string; key: string; value: string }[]).map(row => refinementCheckpointSchema.parse({ ...row, value: JSON.parse(row.value) }))
+      const result = refinementResultSchema.parse(reviewed ? JSON.parse(job.result!) : await this.runner({ ...refinementConfigSchema.parse(JSON.parse(job.config)), inputs, checkpoints }, signal, progress => {
+        if (signal.aborted) return
+        const source = progress.source === 'mic' ? 'microphone' : 'system audio'
+        const message = progress.phase === 'preparing' ? `Preparing saved ${source} for small refinement.` :
+          progress.total === 0 ? `No speech windows detected in ${source}; checking the remaining sources.` :
+          progress.completed === 0 ? `Starting small on ${source}: 0/${progress.total} windows. Notes will follow.` :
+            `Small refinement: ${source}, ${progress.completed}/${progress.total} windows. Notes will follow.`
+        this.state(id, 'running', message)
+        this.store.notesStatus(id, 'processing', message)
+      }, value => {
+        signal.throwIfAborted()
+        const saved = refinementCheckpointSchema.parse(value)
+        if (!inputs[saved.source]) throw new Error('Unexpected checkpoint source.')
+        this.store.db.prepare('INSERT OR REPLACE INTO refinement_chunks(meetingId,source,key,value) VALUES(?,?,?,?)')
+          .run(id, saved.source, saved.key, JSON.stringify(saved.value))
+      }))
       signal.throwIfAborted()
-      this.store.db.prepare('UPDATE meeting_refinements SET result=? WHERE meetingId=?').run(JSON.stringify(result), id)
+      this.store.db.prepare('UPDATE meeting_refinements SET result=? WHERE meetingId=?').run(JSON.stringify({ ...result, baselineFingerprint: fingerprint }), id)
       const replacement: TranscriptSegment[] = []
       for (const name of ['mic', 'system'] as const) {
         if (!inputs[name] && baseline.some(s => s.source === name)) throw new Error('A live transcript source has no saved audio to refine.')
         const output = result.sources[name]
         if (Boolean(inputs[name]) !== Boolean(output)) throw new Error('Refinement returned different audio sources.')
         if (!output) continue
-        if (output.status === 'needs_review' || output.warnings.length) {
+        if (!reviewed && (output.status === 'needs_review' || output.warnings.length)) {
           throw new Error(`${name === 'mic' ? 'Microphone' : 'System audio'} refinement needs review. ${output.warnings.join(' ')}`)
         }
         const previous = baseline.filter(s => s.source === name)
@@ -120,6 +163,7 @@ export class MeetingRefinement {
         }
         this.store.db.prepare('UPDATE meetings SET updatedAt=? WHERE id=?').run(Date.now(), id)
         this.state(id, 'completed', 'Small refinement saved. Notes and exports use the refined transcript; the original live transcript is retained locally.')
+        this.store.db.prepare('DELETE FROM refinement_chunks WHERE meetingId=?').run(id)
       })()
     } catch (error) {
       if (signal.aborted) {
@@ -128,7 +172,7 @@ export class MeetingRefinement {
       }
       const message = 'Small refinement did not replace the live transcript. ' +
         (error instanceof Error && !(error instanceof z.ZodError) ? error.message : 'Invalid refinement output.') +
-        ' Retry refinement, or choose Use live transcript to generate notes.'
+        ' Review the candidate if available, retry refinement, or choose Use live transcript to generate notes.'
       this.state(id, 'failed', message)
       throw new RefinementError(message)
     }

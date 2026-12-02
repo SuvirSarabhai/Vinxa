@@ -27,6 +27,14 @@ vi.mock('./sidecar-manager', () => ({
 beforeEach(() => { vi.resetModules(); fake.managers.length = 0; fake.failRuntime = false; fake.twoStage = false; fake.handlers.clear() })
 afterEach(() => vi.unstubAllEnvs())
 
+it('does not let the legacy notes model override resolved speech preferences', async () => {
+  vi.stubEnv('VINXA_SPEECH_MODEL', 'base')
+  vi.stubEnv('VINXA_SPEECH_LANGUAGE', 'hinglish')
+  const service = await import('./speech-service')
+  await service.initializeAppSpeech({ isDestroyed: () => false, webContents: { send: vi.fn(), mainFrame: {} } } as any, 'small')
+  expect(service.getAppSpeech()?.configuration).toMatchObject({ model: 'base', language: 'hinglish', twoStage: false })
+})
+
 it('uses multilingual base and beam one in two-stage mode despite a saved or environment small preference', async () => {
   fake.twoStage = true
   vi.stubEnv('VINXA_SPEECH_MODEL', 'small')
@@ -39,6 +47,7 @@ it('uses multilingual base and beam one in two-stage mode despite a saved or env
   expect(fake.managers[0].prewarm).toHaveBeenCalledWith('base', 'en-hi')
   expect(fake.managers[0].options.runtime.env.VINXA_SPEECH_MODEL_PATH).toBe('D:/models/base')
   expect(fake.managers[0].options.runtime.env.VINXA_POST_RECORDING_REFINEMENT).toBe('1')
+  expect(fake.managers[0].options.runtime.env.VINXA_LIVE_TEXT_ONLY).toBe('1')
   expect(fake.managers[0].options.finalizationMs).toBe(60000)
 })
 

@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -20,6 +20,38 @@ const config={title:'Speaker test',microphoneEnabled:true,systemAudioEnabled:tru
 afterEach(()=>{for(const s of stores.splice(0))if(s.db.open)s.close();for(const f of folders.splice(0))rmSync(f,{recursive:true,force:true})})
 function fixture(){const folder=mkdtempSync(join(tmpdir(),'vinxa-speakers-'));folders.push(folder);const store=new MeetingStore(folder);stores.push(store);const id=randomUUID();store.create(id,config,0);const data=new DiarizationStore(store,id);data.start('shared');return {store,id,data,folder}}
 function segment(id:string,key='segment',source:'mic'|'system'='system',startMs=0,endMs=2000){return {id:key,meetingId:id,source,speakerId:'provider-123',text:'Friday शुक्रवार unchanged',startMs,endMs,isFinal:true}}
+
+it('keeps cloud speaker identities editable in the saved transcript without starting native diarization',async()=>{
+  const {store,id}=fixture(),factory=vi.fn(),speakerAssignments=vi.fn()
+  const cloud={...segment(id),speakerId:'dg-system-stream-1'}
+  const backend:RecordingBackend={mode:'online',start:async(_config,_id,events)=>{events.transcript(cloud)},pause:async()=>{},resume:async()=>{},stop:async()=>{}}
+  const wrapped=withDiarization(backend,store,()=>{},'',factory)
+  await wrapped.backend.start(config,id,{transcript:value=>store.saveFinal(value),notice:vi.fn(),levels:vi.fn(),failure:vi.fn(),speakerAssignments})
+  expect(factory).not.toHaveBeenCalled()
+  expect(store.transcript(id)[0].speakerId).toBe(cloud.speakerId)
+  expect(store.get(id).speakers.you).toBe('Speaker 1')
+  expect(store.get(id).speakers[cloud.speakerId]).toBe('Speaker 2')
+  const data=new DiarizationStore(store,id)
+  data.edit({action:'rename',speakerId:cloud.speakerId,name:'Navya'})
+  expect(store.get(id).speakers[cloud.speakerId]).toBe('Navya')
+  await wrapped.backend.stop()
+})
+
+it('defers native speaker work in two-model mode while preserving audio callbacks', async () => {
+  const { store, id } = fixture()
+  const factory = vi.fn()
+  const audioFrame = vi.fn().mockResolvedValue(undefined)
+  const backend: RecordingBackend = { mode: 'local',
+    start: async (_config, _id, events) => { await events.audioFrame?.('system', new Uint8Array(3200),
+      { sequence: 0, startSample: 0, sampleCount: 1600, captureTimeMs: 0, captureErrorMs: 0, captureKind: 'render-estimate' }) },
+    pause: async () => {}, resume: async () => {}, stop: async () => {} }
+  const wrapped = withDiarization(backend, store, () => {}, '', factory, () => true)
+  await wrapped.backend.start(config, id, { transcript: vi.fn(), notice: vi.fn(), levels: vi.fn(), failure: vi.fn(), audioFrame })
+  expect(factory).not.toHaveBeenCalled()
+  expect(audioFrame).toHaveBeenCalledOnce()
+  expect(new DiarizationStore(store, id).view().message).toContain('after small refinement')
+  await wrapped.backend.stop()
+})
 
 it('reuses returning speakers, stays bounded over a long session and rejects short/ambiguous evidence',()=>{
   const r=new SpeakerRegistry()
