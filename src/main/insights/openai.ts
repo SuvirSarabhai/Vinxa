@@ -27,7 +27,7 @@ export class OpenAINotesProvider implements NotesProvider {
     const result = responseSchema.parse(await requestJson(this.fetcher, 'https://api.openai.com/v1/responses', {
       method: 'POST', signal: request.signal, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
       body: JSON.stringify({ model: this.model, store: false, input: request.prompt,
-        text: { format: { type: 'json_schema', name: 'meeting_insights', strict: true, schema: z.toJSONSchema(notesResponseSchema(false, request.allowedSourceIds)) } } })
+        text: { format: { type: 'json_schema', name: 'meeting_insights', strict: true, schema: request.responseSchema ?? z.toJSONSchema(notesResponseSchema(false, request.allowedSourceIds)) } } })
     }, this.timeoutMs))
     if (result.status !== 'completed') throw new Error('OpenAI did not complete the notes response.')
     const content = result.output.flatMap(item => item.content ?? []).filter(item => item.type === 'output_text').map(item => item.text ?? '').join('')

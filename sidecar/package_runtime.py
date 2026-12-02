@@ -1,4 +1,5 @@
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,7 @@ import uuid
 MODELS = ("base.en", "base", "small", "tiny.en")
 MODEL_FILES = ("model.bin", "config.json", "tokenizer.json", "preprocessor_config.json",
                "vocabulary.json", "vocabulary.txt", "LICENSE", "README.md")
+SPEAKER_MODEL_SHA256 = "98daf9bcf1c8abf3db374fec4c27a5eda7c58705bb3f180d057b085a72a88bb5"
 
 
 def selected_model(model, path=None):
@@ -89,12 +91,77 @@ def build_runtime(model, model_path=None):
     print(f"Windows speech runtime and cached {model} files prepared at {target}")
 
 
+def diarization_assets():
+    home = Path(os.environ["LOCALAPPDATA"]) / "Vinxa" / "diarization"
+    config_path = home / "runtime.json"
+    if not config_path.is_file():
+        raise ValueError("Run scripts/setup-diarization.py before packaging speaker attribution.")
+    config = json.loads(config_path.read_text(encoding="utf8"))
+    packages, model, vad = (Path(config[key]) for key in ("pythonPath", "model", "vad"))
+    if not all(path.is_file() for path in (model, vad)) or not (packages / "sherpa_onnx").is_dir():
+        raise ValueError("The separate speaker runtime is incomplete; rerun scripts/setup-diarization.py.")
+    if hashlib.sha256(model.read_bytes()).hexdigest() != SPEAKER_MODEL_SHA256:
+        raise ValueError("The speaker model checksum does not match the pinned release.")
+    return packages, model, vad
+
+
+def diarization_arguments(root, packages):
+    build = root / "build" / "python"
+    args = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--onedir", "--console", "--noupx",
+            "--name", "vinxa-diarization", "--distpath", str(build / "dist"),
+            "--workpath", str(build / "diarization-work"), "--specpath", str(build),
+            "--paths", str(root), "--paths", str(packages)]
+    for package in ("sherpa_onnx", "onnxruntime", "numpy", "psutil"):
+        args.extend(["--collect-all", package])
+    args.extend(["--recursive-copy-metadata", "sherpa-onnx"])
+    for package in ("torch", "tensorflow", "faster_whisper", "ctranslate2"):
+        args.extend(["--exclude-module", package])
+    args.append(str(root / "sidecar" / "diarization_entrypoint.py"))
+    return args
+
+
+def build_diarization():
+    if sys.platform != "win32":
+        raise RuntimeError("Build the Windows speaker runtime on Windows.")
+    root = Path(__file__).resolve().parents[1]
+    build = (root / "build").resolve()
+    packages, model, vad = diarization_assets()
+    env = {**os.environ, "PYTHONPATH": str(packages), "PYTHONNOUSERSITE": "1"}
+    subprocess.run(diarization_arguments(root, packages), cwd=root, env=env, check=True)
+    frozen = build / "python" / "dist" / "vinxa-diarization"
+    if not (frozen / "vinxa-diarization.exe").is_file():
+        raise RuntimeError("The frozen speaker executable was not produced.")
+    stage = build / f"diarization-stage-{uuid.uuid4().hex}"
+    shutil.copytree(frozen, stage)
+    shutil.copy2(model, stage / "speaker.onnx")
+    shutil.copy2(vad, stage / "vad.onnx")
+    (stage / "runtime.json").write_text(json.dumps({"runtime": "pyinstaller-onedir",
+        "model": "speaker.onnx", "vad": "vad.onnx"}, indent=2), encoding="utf8")
+    target = build / "diarization"
+    backup = build / f"diarization-backup-{uuid.uuid4().hex}"
+    if any(path.resolve().parent != build for path in (stage, target, backup)):
+        raise RuntimeError("Speaker output paths must stay inside the project's build directory.")
+    if target.exists():
+        target.rename(backup)
+        print(f"Previous generated speaker runtime retained at {backup}")
+    try:
+        stage.rename(target)
+    except OSError:
+        if backup.exists() and not target.exists():
+            backup.rename(target)
+        raise
+    print(f"Windows speaker runtime prepared at {target}")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", choices=MODELS, default=os.environ.get("VINXA_SPEECH_MODEL") or "base.en")
     parser.add_argument("--model-path", type=Path)
+    parser.add_argument("--diarization-only", action="store_true")
     args = parser.parse_args()
-    build_runtime(args.model, args.model_path)
+    if not args.diarization_only:
+        build_runtime(args.model, args.model_path)
+    build_diarization()
 
 
 if __name__ == "__main__":

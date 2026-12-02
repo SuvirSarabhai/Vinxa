@@ -103,6 +103,13 @@ export function Setup({
             <small className="field-help">{deviceMessage}</small>
           </label>
           <fieldset className="audio-options">
+            <label className="field">Microphone use
+              <select aria-label="Microphone use" value={config.microphoneMode ?? 'isolated'} disabled={busy || !config.microphoneEnabled}
+                onChange={event => setConfig({...config, microphoneMode:event.target.value as 'isolated'|'shared'})}>
+                <option value="isolated">Only me — label microphone as You</option>
+                <option value="shared">Shared room — identify microphone speakers</option>
+              </select>
+            </label>
             <legend>Audio sources</legend>
             <label className="check">
               <input

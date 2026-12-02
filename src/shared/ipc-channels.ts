@@ -1,4 +1,6 @@
 export const ipcChannels = {
+  diarizationCommand: 'diarization:command',
+  notesEdit: 'notes:edit', notesReview: 'notes:review', notesUndo: 'notes:undo',
   meetingsRecover: 'meetings:recover', privacyStatus: 'privacy:status', notesRetryPending: 'notes:retry-pending',
   meetingsChanged: 'event:meetings-changed', actionUpdate: 'actions:update', notesGenerate: 'notes:generate',
   recordingStart: 'recording:start', recordingPause: 'recording:pause',

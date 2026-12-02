@@ -1,11 +1,11 @@
-import { dialog, ipcMain, Notification } from 'electron'
+import { dialog, ipcMain, Notification, safeStorage, shell } from 'electron'
 import type { BrowserWindow } from 'electron'
 import { z } from 'zod'
 import { phase5Channel, phase5RequestSchema, phase5ResultSchema } from '../../shared/phase5'
 import type { Phase5Result } from '../../shared/phase5'
 import type { MeetingStore } from '../db/repository'
 import type { SessionController } from '../session-controller'
-import { addBookmark, askMeetings, bookmarks } from './data'
+import { addBookmark, bookmarks } from './data'
 import { sendMockCrm } from './crm'
 import { clusterMeeting } from './clustering'
 import { MeetingDetector } from './detection'
@@ -14,6 +14,10 @@ import { saveSpeechTuning, speechTuning } from './speech'
 import { installedSpeechModel } from '../sidecar-manager'
 import { savedNotesSettings } from '../insights/settings'
 import { getAppSpeech } from '../speech-service'
+import { NotesSettingsStore } from '../insights/settings'
+import { OllamaNotesProvider } from '../insights/ollama'
+import { OpenAINotesProvider } from '../insights/openai'
+import { answerMeetings } from '../insights/ask'
 
 export function installPhase5(options: {
   store: MeetingStore; controller: SessionController; library: BrowserWindow;
@@ -54,7 +58,7 @@ export function installPhase5(options: {
       case 'open-passage': {
         const detail = store.get(command.id)
         const ordered = detail.transcript
-        const segment = ordered.find(s => s.startMs <= command.atMs && s.endMs >= command.atMs) ?? ordered.find(s => s.startMs >= command.atMs) ?? ordered.at(-1)
+        const segment = command.segmentId ? ordered.find(s => s.id === command.segmentId && s.startMs === command.atMs) : ordered.find(s => s.startMs <= command.atMs && s.endMs >= command.atMs) ?? ordered.find(s => s.startMs >= command.atMs) ?? ordered.at(-1)
         if (!segment) throw new Error('This meeting has no finalized transcript passage yet. Retry after transcription finishes.')
         options.openLibrary()
         options.library.webContents.send('phase5:passage', { meetingId: command.id, segmentId: segment.id, atMs: segment.startMs,
@@ -88,11 +92,21 @@ export function installPhase5(options: {
       case 'cluster': {
         const count = await options.exclusive(command.id, () => clusterMeeting(store, command.id, lifetime.signal))
         options.changed()
-        return { message: 'Cluster labels saved for ' + count + ' remote transcript segments. Mixed segments keep Remote. Existing notes are unchanged; regenerate them if needed.' }
+        return { message: 'Speaker refinement finished for ' + count + ' transcript segments. Review speaker labels in the Transcript tab. Existing notes are unchanged; regenerate them if needed.' }
       }
       case 'ask': {
-        const passages = askMeetings(store, command.question)
-        return { message: passages.length ? 'Matching transcript evidence follows. These are exact excerpts, not an inferred answer; review their context.' : 'Not found in saved transcript evidence.', passages }
+        const settings = new NotesSettingsStore(store, safeStorage), config = settings.get()
+        const provider = config.provider === 'openai'
+          ? new OpenAINotesProvider(config.openaiModel, () => settings.key(), () => {const latest = settings.get(); return latest.cloudEnabled && latest.provider === 'openai'}, config.timeoutSeconds * 1000)
+          : new OllamaNotesProvider(config.ollamaModel, config.timeoutSeconds * 1000)
+        return answerMeetings(store, command, provider)
+      }
+      case 'open-link': {
+        const url = new URL(command.url)
+        if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) throw new Error('Only ordinary HTTP or HTTPS links can be opened.')
+        const result = await dialog.showMessageBox(options.library, {type:'question', title:'Open external link?', message:'Open this address in your browser?', detail:url.href, buttons:['Cancel','Open link'], defaultId:0, cancelId:0, noLink:true})
+        if (result.response === 1) await shell.openExternal(url.href)
+        return {message: result.response === 1 ? 'Opened link in your browser.' : 'Link opening cancelled.'}
       }
       case 'speech':
         if (!installedSpeechModel(process.resourcesPath, command.value.model)) throw new Error('Download this speech model locally before selecting it.')

@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { diarizationViewSchema, speakerCommandSchema } from './diarization'
+import { intelligenceEditSchema, intelligenceMetaSchema, intelligenceSectionSchema, originSchema } from './intelligence'
 import type { Phase4Api } from './phase4'
 import { bookmarkSchema } from './phase5'
 import { audioSourceSchema, meetingInsightsSchema, transcriptSegmentSchema } from './schemas'
@@ -14,15 +16,18 @@ export const meetingSchema = z.object({
   duration: timestamp, recordingStatus: z.enum(['recording', 'paused', 'stopping', 'processing', 'completed', 'error', 'interrupted']),
   notesStatus: notesStatusSchema, microphoneAudioPath: z.string().nullable(), systemAudioPath: z.string().nullable(),
   createdAt: timestamp, updatedAt: timestamp, error: z.string().nullable(), notesMessage: z.string().nullable(),
-  actionItemCount: timestamp, pendingActionCount: timestamp
+  actionItemCount: timestamp, pendingActionCount: timestamp,
+  reviewedAt: timestamp.nullable().default(null), titleOrigin: originSchema.default('generated')
 }).strict()
 export type Meeting = z.infer<typeof meetingSchema>
 export const actionItemSchema = meetingInsightsSchema.shape.actionItems.element.extend({ id: z.string().uuid() })
 export const meetingDetailSchema = z.object({
   meeting: meetingSchema, transcript: z.array(transcriptSegmentSchema),
   insights: meetingInsightsSchema.nullable(), actions: z.array(actionItemSchema),
-  speakers: z.object({ mic: title, system: title }).strict(),
-  bookmarks: z.array(bookmarkSchema).optional()
+  speakers: z.object({ mic: title, system: title }).catchall(z.string()),
+  diarization: diarizationViewSchema.optional(),
+  bookmarks: z.array(bookmarkSchema).optional(),
+  intelligence: intelligenceMetaSchema.optional()
 }).strict()
 export type MeetingDetail = z.infer<typeof meetingDetailSchema>
 export const librarySchema = z.object({
@@ -38,7 +43,8 @@ export const notesSettingsSchema = z.object({
   ollamaModel: z.string().trim().max(160).default(''),
   openaiModel: z.string().trim().max(160).default(''),
   chunkCharacters: z.number().int().min(1000).max(24000).default(6000),
-  timeoutSeconds: z.number().int().min(10).max(600).default(180)
+  timeoutSeconds: z.number().int().min(10).max(600).default(180),
+  notesLanguage: z.enum(['en', 'hi', 'original']).default('en')
 }).strict()
 export type NotesSettings = z.infer<typeof notesSettingsSchema>
 export const settingsViewSchema = notesSettingsSchema.extend({ apiKeyConfigured: z.boolean() })
@@ -46,10 +52,14 @@ export const settingsUpdateSchema = notesSettingsSchema.extend({
   apiKey: z.string().trim().min(1).max(512).optional(), clearApiKey: z.boolean().optional()
 })
 export const meetingCommandSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('diarization'), id: meetingIdSchema, command: speakerCommandSchema }).strict(),
   z.object({ type: z.literal('rename'), id: meetingIdSchema, title }).strict(),
   z.object({ type: z.literal('speaker'), id: meetingIdSchema, source: audioSourceSchema, name: title }).strict(),
   z.object({ type: z.literal('action'), id: meetingIdSchema, actionId: z.string().uuid(), status: z.enum(['pending', 'done']) }).strict(),
-  z.object({ type: z.literal('notes'), id: meetingIdSchema }).strict()
+  z.object({ type: z.literal('notes'), id: meetingIdSchema, section: intelligenceSectionSchema.or(z.literal('all')).optional(), replaceEdits: z.boolean().optional() }).strict(),
+  z.object({ type: z.literal('edit'), id: meetingIdSchema, patch: intelligenceEditSchema }).strict(),
+  z.object({ type: z.literal('review'), id: meetingIdSchema, reviewed: z.boolean() }).strict(),
+  z.object({ type: z.literal('undo'), id: meetingIdSchema }).strict()
 ])
 export type MeetingCommand = z.infer<typeof meetingCommandSchema>
 export interface MeetingsApi extends Phase4Api {
@@ -78,7 +88,7 @@ export interface AudioSpooler {
   endSource(source: AudioSourceName, padding: number): Promise<void>
   finalize(): Promise<{ microphoneAudioPath: string | null; systemAudioPath: string | null }>
 }
-export interface NotesRequest { prompt: string; allowedSourceIds?: readonly string[]; signal?: AbortSignal }
+export interface NotesRequest { prompt: string; allowedSourceIds?: readonly string[]; signal?: AbortSignal; responseSchema?: Record<string, unknown> }
 export interface ProviderResponse {
   content: string
   metrics: { durationMs: number; loadMs?: number; inputTokens?: number; outputTokens?: number }

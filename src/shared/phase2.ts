@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { attributionSchema, speakerViewSchema, type Attribution } from './diarization'
 import { recordingConfigSchema, recordingStateSchema, transcriptSegmentSchema } from './schemas'
 import type { RecordingConfig, RecordingState, TranscriptSegment, AudioSourceName, AudioFrameMetadata } from './contracts'
 
@@ -53,6 +54,8 @@ export const sessionSnapshotSchema = z.object({
   consentRequest: z.number().int().nonnegative(),
   config: recordingConfigSchema,
   segments: z.array(transcriptSegmentSchema),
+  speakerAssignments: z.record(z.string(), attributionSchema).optional(),
+  voiceSpeakers: z.array(speakerViewSchema).optional(),
   sessionId: z.string().nullable(),
   startedAtMs: z.number().nonnegative().nullable().optional(),
   endedAtMs: z.number().nonnegative().nullable().optional(),
@@ -89,6 +92,7 @@ export interface Phase2Api {
 }
 
 export interface BackendEvents {
+  speakerAssignments?(updates: Record<string, Attribution>, speakers: z.infer<typeof speakerViewSchema>[]): void
   audioFrame?(source: AudioSourceName, pcm: Uint8Array, metadata: AudioFrameMetadata): Promise<void>
   sourceEnded?(source: AudioSourceName, padding: number): Promise<void>
   processing?(): void

@@ -34,7 +34,7 @@ honest tools empty state without calling unavailable persistence APIs.
 | FR19 meeting hints | Opt-in Zoom/Teams process/window-title polling every ten seconds. Native notification opens consent. Approximate detection, not a conferencing SDK integration. Browser meetings stay manual. |
 | FR20 encryption | Optional Windows EFS conversion of the profile before opening files on next launch, inherited encryption for new files, actual attribute verification. Supported Windows edition and NTFS required. No SQLCipher or password-based encryption. |
 | FR18 remote clustering | Optional local Sherpa ONNX worker over completed system WAVs, up to one hour. Derived segment labels use dominant overlap; ambiguous passages retain Remote. Search, notes input and exports use the labels; original text remains immutable. |
-| FR23 Ask Vinxa | Local extractive transcript retrieval across saved meetings with exact text, meeting/speaker/time citations, clickable passage navigation and explicit not found. No generated synthesis or semantic-search claim. |
+| FR23 Ask Vinxa | FTS transcript retrieval across one/all saved meetings, generated answers through the configured notes provider, last-three-turn context, validated meeting/speaker/time citations and explicit not-found. Unavailable providers show labelled exact excerpts. See [section 3.4 implementation](meeting-intelligence.md) for Markdown safety, cloud consent and validation. |
 | Speech configuration | Validated local model/language/VAD controls, applied after restart. Hindi/mixed speech requires multilingual `base` or `small`. Existing defaults stay base.en / English / VAD 0.5 onset and 0.35 release until changed. |
 
 The architecture and privacy handoff are [architecture.md](architecture.md) and

@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { meetingIdSchema } from './meetings'
 export const searchQuerySchema = z.string().max(500)
 export const searchResultSchema = z.object({
-  meetingId: meetingIdSchema, title: z.string(), category: z.enum(['Transcript','Summary','Decision','Action item']),
+  meetingId: meetingIdSchema, title: z.string(), category: z.enum(['Transcript','Title','Summary','Notes','Decision','Action item']),
   segmentId: z.string().nullable(), targetId: z.string(), text: z.string(), snippet: z.string(), source: z.enum(['mic','system']).nullable(),
   speaker: z.string().nullable(), atMs: z.number().nonnegative().nullable()
 })

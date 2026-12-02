@@ -121,6 +121,85 @@ export const migrations = [{
       PRIMARY KEY(meetingId,segmentId),
       FOREIGN KEY(meetingId,segmentId) REFERENCES transcript_segments(meetingId,id) ON DELETE CASCADE);
   `
+}, {
+  version: 6,
+  sql: `
+    ALTER TABLE meetings ADD COLUMN reviewedAt INTEGER;
+    ALTER TABLE meetings ADD COLUMN titleOrigin TEXT NOT NULL DEFAULT 'generated';
+    CREATE TABLE notes_sections (
+      id TEXT PRIMARY KEY, meetingId TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+      position INTEGER NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
+      origin TEXT NOT NULL CHECK(origin IN ('generated','edited'))
+    );
+    CREATE INDEX notes_sections_meeting ON notes_sections(meetingId,position);
+    CREATE TABLE insight_meta (
+      meetingId TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE, section TEXT NOT NULL,
+      origin TEXT NOT NULL CHECK(origin IN ('generated','edited')), language TEXT NOT NULL,
+      PRIMARY KEY(meetingId,section)
+    );
+    CREATE TABLE note_evidence (
+      meetingId TEXT NOT NULL, targetId TEXT NOT NULL, segmentId TEXT NOT NULL,
+      PRIMARY KEY(meetingId,targetId,segmentId),
+      FOREIGN KEY(meetingId,segmentId) REFERENCES transcript_segments(meetingId,id) ON DELETE CASCADE
+    );
+    INSERT INTO note_evidence SELECT meetingId,targetId,segmentId FROM note_sources;
+    CREATE TABLE notes_versions (
+      id INTEGER PRIMARY KEY, meetingId TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+      snapshot TEXT NOT NULL, createdAt INTEGER NOT NULL
+    );
+    CREATE TRIGGER sections_search_insert AFTER INSERT ON notes_sections BEGIN
+      INSERT INTO notes_fts VALUES(new.title || ' ' || COALESCE((SELECT group_concat(json_extract(value,'$.text'),' ') FROM json_each(new.body)),''),new.meetingId,'Notes',new.id,NULL); END;
+    CREATE TRIGGER sections_search_delete AFTER DELETE ON notes_sections BEGIN
+      DELETE FROM notes_fts WHERE targetId=old.id AND category='Notes'; END;
+    CREATE TRIGGER sections_search_update AFTER UPDATE ON notes_sections BEGIN
+      DELETE FROM notes_fts WHERE targetId=old.id AND category='Notes';
+      INSERT INTO notes_fts VALUES(new.title || ' ' || COALESCE((SELECT group_concat(json_extract(value,'$.text'),' ') FROM json_each(new.body)),''),new.meetingId,'Notes',new.id,NULL); END;
+    INSERT INTO notes_fts SELECT title,id,'Title',id || ':title',NULL FROM meetings;
+    CREATE TRIGGER titles_search_insert AFTER INSERT ON meetings BEGIN
+      INSERT INTO notes_fts VALUES(new.title,new.id,'Title',new.id || ':title',NULL); END;
+    CREATE TRIGGER titles_search_update AFTER UPDATE OF title ON meetings BEGIN
+      DELETE FROM notes_fts WHERE meetingId=old.id AND category='Title';
+      INSERT INTO notes_fts VALUES(new.title,new.id,'Title',new.id || ':title',NULL); END;
+    CREATE TRIGGER titles_search_delete AFTER DELETE ON meetings BEGIN
+      DELETE FROM notes_fts WHERE meetingId=old.id AND category='Title'; END;
+  `
+}, {
+  version: 7,
+  sql: `
+    CREATE TABLE diarization_sessions (
+      meetingId TEXT PRIMARY KEY REFERENCES meetings(id) ON DELETE CASCADE,
+      microphoneMode TEXT NOT NULL, message TEXT NOT NULL DEFAULT ''
+    );
+    CREATE TABLE voice_speakers (
+      meetingId TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+      id TEXT NOT NULL, displayName TEXT NOT NULL, source TEXT NOT NULL,
+      status TEXT NOT NULL, centroid TEXT NOT NULL, observations INTEGER NOT NULL,
+      mergedInto TEXT, PRIMARY KEY(meetingId,id)
+    );
+    CREATE TABLE speaker_turns (
+      id INTEGER PRIMARY KEY, meetingId TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+      source TEXT NOT NULL, startMs INTEGER NOT NULL, endMs INTEGER NOT NULL,
+      speakerId TEXT NOT NULL, confidence REAL NOT NULL, status TEXT NOT NULL
+    );
+    CREATE INDEX speaker_turn_timeline ON speaker_turns(meetingId,source,startMs,endMs);
+    CREATE TABLE speaker_assignments (
+      meetingId TEXT NOT NULL, segmentId TEXT NOT NULL, speakerId TEXT NOT NULL,
+      confidence REAL NOT NULL, status TEXT NOT NULL,
+      PRIMARY KEY(meetingId,segmentId),
+      FOREIGN KEY(meetingId,segmentId) REFERENCES transcript_segments(meetingId,id) ON DELETE CASCADE
+    );
+    CREATE TABLE speaker_edits (
+      id INTEGER PRIMARY KEY, meetingId TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+      snapshot TEXT NOT NULL
+    );
+    CREATE VIEW diarization_labels AS SELECT a.meetingId,a.segmentId,
+      CASE WHEN a.speakerId='unknown' THEN 'Unknown'
+           WHEN a.speakerId='you' THEN COALESCE(c.displayName,'You')
+           ELSE COALESCE(s.displayName,'Unknown') END AS label
+      FROM speaker_assignments a
+      LEFT JOIN voice_speakers s ON s.meetingId=a.meetingId AND s.id=a.speakerId
+      LEFT JOIN speakers c ON c.meetingId=a.meetingId AND c.source='mic';
+  `
 }]
 
 export function migrate(db: Database.Database): void {

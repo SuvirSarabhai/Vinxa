@@ -1,4 +1,5 @@
 // Export from authoritative Zod schemas; --check verifies the tracked artifact.
+require('./register-typescript.cjs')
 const fs = require('node:fs')
 const path = require('node:path')
 const { stripTypeScriptTypes } = require('node:module')

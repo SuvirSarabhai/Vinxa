@@ -1,5 +1,10 @@
 # Vinxa Desktop
 
+Section 3.4 meeting intelligence is implemented: editable topic notes,
+regeneration with edit protection and undo, review status, copy/export,
+language settings, and evidence-based Ask Vinxa. See
+[usage, validation and remaining model-quality checks](docs/meeting-intelligence.md).
+
 Notes follow-up: recordings complete after audio/text saving, and notes run in
 the background so transcript exports do not wait for the model. See
 [implementation and user-run checks](docs/notes-background-generation-fix.md).
@@ -7,7 +12,8 @@ the background so transcript exports do not wait for the model. See
 Latest local integration: `origin/navya` at `5cb95f0` includes Phase 3 persistence
 and Phase 4 workflows, together with the local native-overlay controls. See
 [integration status and user-run checks](docs/navya-integration-2026-11-28.md).
-This combined checkout has not been built or tested after the pull.
+The later section 3.4 implementation was built and tested as described in
+[meeting intelligence validation](docs/meeting-intelligence.md).
 
 Vinxa Desktop is a Windows-only, offline-first meeting memory app. It captures the local microphone and system audio from any meeting application, shows a live transcript in a floating overlay, then saves searchable notes, decisions, and action items locally.
 

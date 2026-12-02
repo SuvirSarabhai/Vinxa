@@ -17,8 +17,8 @@ export function createMeetingsApi(): MeetingsApi {
     async get(id) { return meetingDetailSchema.parse(await ipcRenderer.invoke(ipcChannels.meetingsGet, meetingIdSchema.parse(id))) },
     async command(input) {
       const command = meetingCommandSchema.parse(input)
-      const channels = { rename: ipcChannels.meetingsRename, speaker: ipcChannels.speakerRename,
-        action: ipcChannels.actionUpdate, notes: ipcChannels.notesGenerate }
+      const channels = { diarization: ipcChannels.diarizationCommand, rename: ipcChannels.meetingsRename, speaker: ipcChannels.speakerRename,
+        action: ipcChannels.actionUpdate, notes: ipcChannels.notesGenerate, edit: ipcChannels.notesEdit, review: ipcChannels.notesReview, undo: ipcChannels.notesUndo }
       return meetingDetailSchema.parse(await ipcRenderer.invoke(channels[command.type], command))
     },
     async settings() { return settingsViewSchema.parse(await ipcRenderer.invoke(ipcChannels.settingsGet)) },

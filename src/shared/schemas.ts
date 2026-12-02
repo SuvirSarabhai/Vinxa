@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { topicNoteSchema } from './intelligence'
 
 export const audioSourceSchema = z.enum(['mic', 'system'])
 export const recordingStateSchema = z.enum([
@@ -23,12 +24,14 @@ export const transcriptSegmentSchema = z.object({
 })
 export const recordingConfigSchema = z.object({
   title: z.string().trim().min(1), microphoneEnabled: z.boolean(),
-  systemAudioEnabled: z.boolean(), microphoneDeviceId: z.string().nullable()
+  systemAudioEnabled: z.boolean(), microphoneDeviceId: z.string().nullable(),
+  microphoneMode: z.enum(['isolated', 'shared']).optional()
 }).strict().refine((config) => config.microphoneEnabled || config.systemAudioEnabled, {
   message: 'Select at least one audio source'
 })
 export const meetingInsightsSchema = z.object({
   summary: z.string(),
+  notes: z.array(topicNoteSchema).max(100).optional(),
   decisions: z.array(z.object({ text: z.string().min(1), atMs: milliseconds }).strict()),
   actionItems: z.array(z.object({
     task: z.string().min(1), owner: z.string().nullable(), due: z.string().nullable(),

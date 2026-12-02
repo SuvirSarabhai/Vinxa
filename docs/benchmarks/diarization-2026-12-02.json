@@ -1,0 +1,354 @@
+{
+  "date": "2026-12-02",
+  "branch": "navya",
+  "hardware": "Intel Core i7-13620H, 16 logical CPUs, 15.64 GiB RAM, Windows 11 (build 26300)",
+  "models": [
+    {
+      "file": "wespeaker.onnx",
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/wespeaker_en_voxceleb_resnet34.onnx",
+      "sha256": "5ef208a9da1453335308a6b6f4e6dfbd7e183a38b604de0a57664f45d257fe94",
+      "bytes": 26534365
+    },
+    {
+      "file": "3dspeaker.onnx",
+      "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_en_voxceleb_16k.onnx",
+      "sha256": "98daf9bcf1c8abf3db374fec4c27a5eda7c58705bb3f180d057b085a72a88bb5",
+      "bytes": 29596979
+    },
+    {
+      "file": "speechbrain-raw.onnx",
+      "url": "https://huggingface.co/kenrunio/transcriber-speaker-onnx/resolve/4467ef1f92829ca0ff4bbdaa70d31f7d7d25c12c/ecapa-any-length.onnx",
+      "sha256": "700b63064ee98981186f59f247d28e56f7f6ab265d8b50ebb450db5a8ce21dc7",
+      "bytes": 84251116
+    },
+    {
+      "file": "speaker-a.wav",
+      "url": "https://huggingface.co/speechbrain/spkrec-ecapa-voxceleb/resolve/0f99f2d/example1.wav",
+      "sha256": "bf2dde5cb516939ff619d62fc07d4f4bec5b5d521aee3d07ae51828c9d93be0b",
+      "bytes": 104390
+    },
+    {
+      "file": "speaker-b.flac",
+      "url": "https://huggingface.co/speechbrain/spkrec-ecapa-voxceleb/resolve/0f99f2d/example2.flac",
+      "sha256": "0bf6c0ab8a2a9e8cbf89486c33aab80b608a5033d72214436e0557e085484bc9",
+      "bytes": 39589
+    }
+  ],
+  "candidateIdle": {
+    "platform": "Windows-10-10.0.26300-SP0",
+    "cpu": "Intel64 Family 6 Model 186 Stepping 2, GenuineIntel",
+    "logicalCpus": 16,
+    "memoryGiB": 15.64,
+    "scope": "Two short public SpeechBrain examples; overlapping crops are not independent test data. No DER or multilingual accuracy claim.",
+    "withExistingSpeechEngine": false,
+    "results": [
+      {
+        "candidate": "wespeaker",
+        "sha256": "5ef208a9da1453335308a6b6f4e6dfbd7e183a38b604de0a57664f45d257fe94",
+        "loadMs": 482.07,
+        "meanMs": 455.34,
+        "p95Ms": 572.37,
+        "rssMiB": 96.51,
+        "cpuCorePercentDuringInference": 95.63,
+        "estimatedOneWindowPer2sCorePercent": 21.78,
+        "sameSpeakerCosine": [
+          0.9016860723495483,
+          0.9846685528755188
+        ],
+        "differentSpeakerCosine": [
+          0.5200348496437073,
+          0.5660567283630371,
+          0.47294288873672485,
+          0.5098710656166077
+        ],
+        "samplePairSeparation": true
+      },
+      {
+        "candidate": "3dspeaker",
+        "sha256": "98daf9bcf1c8abf3db374fec4c27a5eda7c58705bb3f180d057b085a72a88bb5",
+        "loadMs": 1951.53,
+        "meanMs": 117.1,
+        "p95Ms": 227.68,
+        "rssMiB": 108.02,
+        "cpuCorePercentDuringInference": 90.64,
+        "estimatedOneWindowPer2sCorePercent": 5.31,
+        "sameSpeakerCosine": [
+          0.7704821825027466,
+          0.9806852340698242
+        ],
+        "differentSpeakerCosine": [
+          0.3482171595096588,
+          0.3225739598274231,
+          0.17538519203662872,
+          0.14864994585514069
+        ],
+        "samplePairSeparation": true
+      },
+      {
+        "candidate": "speechbrain",
+        "sha256": "700b63064ee98981186f59f247d28e56f7f6ab265d8b50ebb450db5a8ce21dc7",
+        "loadMs": 644.9,
+        "meanMs": 1522.93,
+        "p95Ms": 1843.03,
+        "rssMiB": 193.7,
+        "cpuCorePercentDuringInference": 94.66,
+        "estimatedOneWindowPer2sCorePercent": 72.09,
+        "sameSpeakerCosine": [
+          0.650022566318512,
+          0.9725732207298279
+        ],
+        "differentSpeakerCosine": [
+          0.1946476399898529,
+          0.21350443363189697,
+          0.02285189926624298,
+          0.034982066601514816
+        ],
+        "samplePairSeparation": true
+      }
+    ]
+  },
+  "candidateConcurrentSpeech": {
+    "platform": "Windows-10-10.0.26300-SP0",
+    "cpu": "Intel64 Family 6 Model 186 Stepping 2, GenuineIntel",
+    "logicalCpus": 16,
+    "memoryGiB": 15.64,
+    "scope": "Two short public SpeechBrain examples; overlapping crops are not independent test data. No DER or multilingual accuracy claim.",
+    "withExistingSpeechEngine": true,
+    "results": [
+      {
+        "candidate": "wespeaker",
+        "sha256": "5ef208a9da1453335308a6b6f4e6dfbd7e183a38b604de0a57664f45d257fe94",
+        "loadMs": 359.17,
+        "meanMs": 225.6,
+        "p95Ms": 236.03,
+        "rssMiB": 97.33,
+        "cpuCorePercentDuringInference": 88.61,
+        "estimatedOneWindowPer2sCorePercent": 10.0,
+        "sameSpeakerCosine": [
+          0.9016860723495483,
+          0.9846685528755188
+        ],
+        "differentSpeakerCosine": [
+          0.5200348496437073,
+          0.5660567283630371,
+          0.47294288873672485,
+          0.5098710656166077
+        ],
+        "samplePairSeparation": true
+      },
+      {
+        "candidate": "3dspeaker",
+        "sha256": "98daf9bcf1c8abf3db374fec4c27a5eda7c58705bb3f180d057b085a72a88bb5",
+        "loadMs": 1231.02,
+        "meanMs": 84.39,
+        "p95Ms": 91.62,
+        "rssMiB": 108.41,
+        "cpuCorePercentDuringInference": 91.09,
+        "estimatedOneWindowPer2sCorePercent": 3.85,
+        "sameSpeakerCosine": [
+          0.7704821825027466,
+          0.9806852340698242
+        ],
+        "differentSpeakerCosine": [
+          0.3482171595096588,
+          0.3225739598274231,
+          0.17538519203662872,
+          0.14864994585514069
+        ],
+        "samplePairSeparation": true
+      },
+      {
+        "candidate": "speechbrain",
+        "sha256": "700b63064ee98981186f59f247d28e56f7f6ab265d8b50ebb450db5a8ce21dc7",
+        "loadMs": 370.23,
+        "meanMs": 783.2,
+        "p95Ms": 814.76,
+        "rssMiB": 194.02,
+        "cpuCorePercentDuringInference": 88.72,
+        "estimatedOneWindowPer2sCorePercent": 34.75,
+        "sameSpeakerCosine": [
+          0.650022566318512,
+          0.9725732207298279
+        ],
+        "differentSpeakerCosine": [
+          0.1946476399898529,
+          0.21350443363189697,
+          0.02285189926624298,
+          0.034982066601514816
+        ],
+        "samplePairSeparation": true
+      }
+    ]
+  },
+  "productionReplayIdle": {
+    "mode": "idle",
+    "elapsedSeconds": 16.223896500000002,
+    "droppedWindows": 0,
+    "maxQueue": 1,
+    "restarts": 0,
+    "windows": 8,
+    "inferenceMs": 982.5961999595165,
+    "maxLatencyMs": 2164.9147000000003,
+    "maxRssMiB": 119.5546875,
+    "cpuSeconds": 0.90625,
+    "target4sMet": true,
+    "cpuCorePercent": 5.585896088525958,
+    "assignments": [
+      {
+        "sample": "a",
+        "speakerId": "spk-838f0e14-0c1a-41ae-9777-698e865091d6",
+        "confidence": 0.5,
+        "status": "tentative",
+        "inferenceMs": 135.21470001433045
+      },
+      {
+        "sample": "b",
+        "speakerId": "spk-8634fe6b-7bc0-4caf-91da-2043f7bda28b",
+        "confidence": 0.5,
+        "status": "tentative",
+        "inferenceMs": 161.44669998902828
+      },
+      {
+        "sample": "a",
+        "speakerId": "spk-838f0e14-0c1a-41ae-9777-698e865091d6",
+        "confidence": 0.9690170615196004,
+        "status": "confirmed",
+        "inferenceMs": 144.008900038898
+      },
+      {
+        "sample": "b",
+        "speakerId": "spk-8634fe6b-7bc0-4caf-91da-2043f7bda28b",
+        "confidence": 1,
+        "status": "confirmed",
+        "inferenceMs": 96.64480003993958
+      },
+      {
+        "sample": "mixed",
+        "speakerId": "unknown",
+        "confidence": 0,
+        "status": "unknown",
+        "inferenceMs": 119.99209993518889
+      },
+      {
+        "sample": "noise",
+        "speakerId": "unknown",
+        "confidence": 0,
+        "status": "unknown",
+        "inferenceMs": 36.36579995509237
+      },
+      {
+        "sample": "a",
+        "speakerId": "spk-838f0e14-0c1a-41ae-9777-698e865091d6",
+        "confidence": 0.983698236083271,
+        "status": "confirmed",
+        "inferenceMs": 129.86790004651994
+      },
+      {
+        "sample": "b",
+        "speakerId": "spk-8634fe6b-7bc0-4caf-91da-2043f7bda28b",
+        "confidence": 1,
+        "status": "confirmed",
+        "inferenceMs": 159.05529994051903
+      }
+    ],
+    "statuses": [
+      "Local CPU speaker attribution is active."
+    ],
+    "limitations": "Short public repeated recordings; not independent DER, Hindi-English, echo, or overlap accuracy validation."
+  },
+  "productionReplayConcurrentSpeech": {
+    "mode": "speech",
+    "elapsedSeconds": 16.1144646,
+    "droppedWindows": 0,
+    "maxQueue": 1,
+    "restarts": 0,
+    "windows": 8,
+    "inferenceMs": 561.6946002701297,
+    "maxLatencyMs": 2204.4576,
+    "maxRssMiB": 119.16796875,
+    "cpuSeconds": 0.484375,
+    "target4sMet": true,
+    "cpuCorePercent": 3.0058398589302184,
+    "assignments": [
+      {
+        "sample": "a",
+        "speakerId": "spk-148a5c19-304c-48e3-890d-9ee9d55aefed",
+        "confidence": 0.5,
+        "status": "tentative",
+        "inferenceMs": 195.3621000284329
+      },
+      {
+        "sample": "b",
+        "speakerId": "spk-7f7c87a9-5d53-450c-8106-4b6b16ad163b",
+        "confidence": 0.5,
+        "status": "tentative",
+        "inferenceMs": 53.882500040344894
+      },
+      {
+        "sample": "a",
+        "speakerId": "spk-148a5c19-304c-48e3-890d-9ee9d55aefed",
+        "confidence": 0.9690170615196004,
+        "status": "confirmed",
+        "inferenceMs": 51.77760007791221
+      },
+      {
+        "sample": "b",
+        "speakerId": "spk-7f7c87a9-5d53-450c-8106-4b6b16ad163b",
+        "confidence": 1,
+        "status": "confirmed",
+        "inferenceMs": 77.02850003261119
+      },
+      {
+        "sample": "mixed",
+        "speakerId": "unknown",
+        "confidence": 0,
+        "status": "unknown",
+        "inferenceMs": 41.72530001960695
+      },
+      {
+        "sample": "noise",
+        "speakerId": "unknown",
+        "confidence": 0,
+        "status": "unknown",
+        "inferenceMs": 13.926599989645183
+      },
+      {
+        "sample": "a",
+        "speakerId": "spk-148a5c19-304c-48e3-890d-9ee9d55aefed",
+        "confidence": 0.983698236083271,
+        "status": "confirmed",
+        "inferenceMs": 71.95350003894418
+      },
+      {
+        "sample": "b",
+        "speakerId": "spk-7f7c87a9-5d53-450c-8106-4b6b16ad163b",
+        "confidence": 1,
+        "status": "confirmed",
+        "inferenceMs": 56.03850004263222
+      }
+    ],
+    "statuses": [
+      "Local CPU speaker attribution is active."
+    ],
+    "limitations": "Short public repeated recordings; not independent DER, Hindi-English, echo, or overlap accuracy validation."
+  },
+  "transcriptionRegression": {
+    "model": "existing base.en CPU/int8 default",
+    "runs": 68,
+    "textOrTimestampMismatches": 0,
+    "baselineSha256": "c3081ca17b4fac394f97d2608ed6d19f0d485b893c51af85632f1e271f21b38a",
+    "scope": "Repeated short public sample through unchanged SpeechEngine.transcribe_samples while production diarization ran. Not a capture-device field test."
+  },
+  "protectedFiles": {
+    "checkedFiles": 66,
+    "changedFiles": [],
+    "note": "Compared with working-tree snapshot taken before this diarization task, not HEAD."
+  },
+  "limits": [
+    "No annotated multi-speaker meeting corpus was supplied. User authorized available samples only.",
+    "Two public short clips and overlapping crops do not establish speaker accuracy or DER.",
+    "True simultaneous overlap can be assigned to a dominant voice; this embedding model does not separate voices.",
+    "No hardware Wi-Fi toggle, live meeting capture, or minimum-spec Windows device was tested.",
+    "One preliminary unoptimized run exceeded the 4s target (4.78s); final optimized run maximum was 2.20s. CPU timing is workload dependent."
+  ]
+}

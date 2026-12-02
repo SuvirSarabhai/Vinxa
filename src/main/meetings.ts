@@ -1,4 +1,7 @@
-import { ipcMain, safeStorage, dialog } from 'electron'
+import { ipcMain, safeStorage, dialog, app } from 'electron'
+import { withDiarization } from './diarization/backend'
+import { DiarizationStore } from './diarization/store'
+import { refineSpeakers } from './diarization/refine'
 import type { BrowserWindow, IpcMainInvokeEvent } from 'electron'
 import { ipcChannels } from '../shared/ipc-channels'
 import { meetingCommandSchema, meetingIdSchema } from '../shared/meetings'
@@ -20,6 +23,7 @@ import { DiskSpace } from './disk-space'
 import { OllamaNotesProvider } from './insights/ollama'
 import { OpenAINotesProvider } from './insights/openai'
 import { withRecordingPriority } from './insights/recording-priority'
+import { editIntelligence, reviewIntelligence, undoIntelligence } from './db/intelligence'
 
 export function installMeetings(window: BrowserWindow, recording: RecordingBackend, store: MeetingStore, onDeleted: (id: string) => void) {
   markInterrupted(store)
@@ -27,6 +31,7 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
   networkGuard.configure(()=>{const value=settings.get();return value.provider==='openai'&&value.cloudEnabled},store)
   let queued: ReturnType<typeof setImmediate> | undefined
   let disposed = false
+  const diarizationLifetime = new AbortController()
   const changed = (): void => {
     if (queued || disposed) return
     queued = setImmediate(() => {
@@ -38,7 +43,8 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
   const disk=new DiskSpace(store.userData,changed)
   const operations=new Set<string>()
   const pendingOperations=new Set<Promise<unknown>>()
-  const persisted=withMeetingPersistence(recording, store, notes, changed)
+  const diarization=withDiarization(recording,store,changed,process.env.VINXA_SIDECAR_SOURCE || app.getAppPath())
+  const persisted=withMeetingPersistence(diarization.backend, store, notes, changed)
   const priority = withRecordingPriority(persisted, notes, () => operations.size > 0, () => {
     setImmediate(() => { if (!disposed) void queue.tick().catch(() => undefined) })
   })
@@ -107,8 +113,9 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
     changed()
     return value
   })
-  const commands = { rename: ipcChannels.meetingsRename, speaker: ipcChannels.speakerRename,
-    action: ipcChannels.actionUpdate, notes: ipcChannels.notesGenerate } as const
+  const commands = { diarization: ipcChannels.diarizationCommand, rename: ipcChannels.meetingsRename, speaker: ipcChannels.speakerRename,
+    action: ipcChannels.actionUpdate, notes: ipcChannels.notesGenerate,
+    edit: ipcChannels.notesEdit, review: ipcChannels.notesReview, undo: ipcChannels.notesUndo } as const
   for (const [kind, channel] of Object.entries(commands)) {
     handle(channel, async input => {
       const command = meetingCommandSchema.parse(input)
@@ -117,12 +124,29 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
       if (command.type === 'notes' && (priority.reserved || store.db.prepare("SELECT 1 FROM meetings WHERE recordingStatus IN ('recording','paused','stopping')").get())) {
         throw new Error('Stop the active recording before generating notes so the model does not slow live transcription.')
       }
-      if (command.type === 'rename') store.rename(command.id, command.title)
+      if (notes.isRunning(command.id) && command.type !== 'notes') throw new Error('Wait for note generation to finish before editing this meeting.')
+      if (command.type === 'diarization') {
+        if(command.command.action==='refine')await exclusive(command.id,()=>refineSpeakers(store,command.id,process.env.VINXA_SIDECAR_SOURCE || app.getAppPath(),diarizationLifetime.signal))
+        else new DiarizationStore(store,command.id).edit(command.command)
+        diarization.refresh(command.id)
+      }
+      else if (command.type === 'rename') store.rename(command.id, command.title)
       else if (command.type === 'speaker') store.renameSpeaker(command.id, command.source, command.name)
       else if (command.type === 'action') store.actionStatus(command.id, command.actionId, command.status)
-      else void notes.generate(command.id).catch(() => {
+      else if (command.type === 'edit') editIntelligence(store, command.id, command.patch)
+      else if (command.type === 'review') reviewIntelligence(store, command.id, command.reviewed)
+      else if (command.type === 'undo') undoIntelligence(store, command.id)
+      else {
+        if (notes.isRunning(command.id)) return store.get(command.id)
+        if (command.replaceEdits && Object.entries(store.get(command.id).intelligence?.origins ?? {}).some(([section, origin]) => origin === 'edited' && (!command.section || command.section === 'all' || command.section === section))) {
+          const confirmation = await dialog.showMessageBox(window, { type: 'warning', title: 'Replace edited notes?', message: 'Regenerate and replace your edited text?', detail: 'Your current version will be kept for Undo. By default, regeneration keeps your edits.', buttons: ['Keep edits', 'Replace edited text'], defaultId: 0, cancelId: 0, noLink: true })
+          if (confirmation.response !== 1) return store.get(command.id)
+          if (notes.isRunning(command.id) || operations.size || deletionPending(store, command.id)) throw new Error('Another meeting operation started. Try again.')
+        }
+        void notes.generate(command.id, {section: command.section, replaceEdits: command.replaceEdits}).catch(() => {
         store.notesStatus(command.id, 'failed', 'Notes could not be saved. Retry generation.'); changed()
-      })
+        })
+      }
       changed()
       return store.get(command.id)
     })
@@ -133,6 +157,7 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
     exclusive,
     async close() {
       disposed = true
+      diarizationLifetime.abort()
       disk.close()
       if (queued) clearImmediate(queued)
       channels.forEach(channel => ipcMain.removeHandler(channel))
