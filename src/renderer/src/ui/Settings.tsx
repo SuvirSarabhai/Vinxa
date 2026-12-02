@@ -4,6 +4,7 @@ import { defaultHotkeys, hotkeysSchema } from '../../../shared/phase2'
 import type { Hotkeys, Phase2Snapshot } from '../../../shared/phase2'
 import { Icon } from './Icon'
 import { NotesSettings } from './NotesSettings'
+import { AIProviderSettings } from './AIProviderSettings'
 import { PrivacyStatus } from './PrivacyStatus'
 import type { CommandHandler } from './session'
 import { MicrophoneControl, MicrophoneDisclosure } from './MicrophoneControl'
@@ -214,6 +215,6 @@ export function Settings({
           </p>
         </section>
       </aside>
-    </div>{snapshot.mode === 'local' && <><PrivacyStatus snapshot={snapshot} command={command}/><NotesSettings /></>}</>
+    </div>{snapshot.mode === 'local' && <><AIProviderSettings /><PrivacyStatus snapshot={snapshot} command={command}/><NotesSettings /></>}</>
   )
 }

@@ -7,6 +7,8 @@ files:
   - out/**/*
   - package.json
 extraResources:
+  - from: resources/ai/api-key.ps1
+    to: ai/api-key.ps1
   - from: build/meeting-audio
     to: meeting-audio
     filter:

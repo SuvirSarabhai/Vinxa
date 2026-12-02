@@ -1,8 +1,7 @@
 import type { MeetingStore } from '../db/repository'
 import type { NotesSettingsStore } from './settings'
 import type { NotesProvider } from '../../shared/meetings'
-import { OllamaNotesProvider } from './ollama'
-import { OpenAINotesProvider } from './openai'
+import { AIProcessingOrchestrator } from './ai-orchestrator'
 import { generateNotes } from './service'
 import type { RegenerationOptions } from '../../shared/intelligence'
 import { discussionNotes } from '../../shared/notes-format'
@@ -83,11 +82,7 @@ export class MeetingNotesService {
       signal.throwIfAborted()
       const sourceDetail = this.store.get(id)
       const settings = this.settings.get()
-      const provider = this.providerFactory?.() ?? (settings.provider === 'openai'
-        ? new OpenAINotesProvider(settings.openaiModel, () => this.settings.key(),
-          () => { const latest = this.settings.get(); return latest.cloudEnabled && latest.provider === 'openai' },
-          settings.timeoutSeconds * 1000)
-        : new OllamaNotesProvider(settings.ollamaModel, settings.timeoutSeconds * 1000))
+      const provider = this.providerFactory?.() ?? new AIProcessingOrchestrator(this.settings.ai, settings.timeoutSeconds * 1000).resolve()
       this.store.notesStatus(id, 'processing', 'Generating meeting notes.')
       this.changed()
       const section=options.section??'all'

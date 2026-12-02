@@ -22,8 +22,8 @@ export function PrivacyStatus({snapshot,command}:{snapshot:Phase2Snapshot;comman
   {error&&<p role="alert" className="error">{error}</p>}
   {!status&&!error&&<p role="status">Checking services…</p>}
   {status&&<>
-   <p><strong>{status.localOnly?'Local-only':'Cloud notes enabled'}</strong> · Selected provider: {status.provider}</p>
-   <p>{status.localOnly?'App requests outside loopback are blocked. Speech and local notes run on this laptop.':'Only transcript text and notes instructions can be sent to OpenAI. Audio stays on this laptop.'}</p>
+   <p><strong>{status.localOnly?'Local meeting insights':'Cloud meeting insights enabled'}</strong> · Selected provider: {status.provider}</p>
+   <p>{status.localOnly?'Meeting insights use local Ollama.':'Meeting transcript text and insight instructions are sent to the selected cloud AI provider.'} This selection applies to Summary, Notes, Decisions and Actions. Other integrations keep their separate settings.</p>
    <p>Blocked external requests: {status.blocked} · Allowed cloud requests: {status.allowedCloud}</p>
    <p className="field-help">Counters persist across restarts and count request attempts, not successful responses. They exclude local requests and do not monitor other applications.</p>
    <p>{snapshot.engine.message}</p><p>{status.providerMessage}</p>

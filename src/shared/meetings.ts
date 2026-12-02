@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { diarizationViewSchema, speakerCommandSchema } from './diarization'
 import { intelligenceEditSchema, intelligenceMetaSchema, intelligenceSectionSchema, originSchema } from './intelligence'
 import type { Phase4Api } from './phase4'
+import type { AIProviderApi } from './ai-provider'
 import { bookmarkSchema } from './phase5'
 import { audioSourceSchema, meetingInsightsSchema, transcriptSegmentSchema } from './schemas'
 import type { AudioFrameMetadata, AudioSourceName, MeetingInsights, RecordingConfig, TranscriptSegment } from './contracts'
@@ -65,7 +66,7 @@ export const meetingCommandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('undo'), id: meetingIdSchema }).strict()
 ])
 export type MeetingCommand = z.infer<typeof meetingCommandSchema>
-export interface MeetingsApi extends Phase4Api {
+export interface MeetingsApi extends Phase4Api, AIProviderApi {
   list(): Promise<LibraryData>
   get(id: string): Promise<MeetingDetail>
   command(value: MeetingCommand): Promise<MeetingDetail>

@@ -7,6 +7,7 @@ import { actionSentence, discussionNotes, notesText, recordText } from '../../..
 import { timestamp } from './session'
 import { Icon } from './Icon'
 import { SpeakerManagement, SpeakerCorrection } from './SpeakerManagement'
+import { ActiveAIProvider } from './AIProviderSettings'
 
 const tabs = ['Summary', 'Notes', 'Transcript', 'Decisions', 'Actions', 'Bookmarks']
 export function MeetingDetailView({detail, command, busy, target}: {
@@ -149,6 +150,7 @@ export function MeetingDetailView({detail, command, busy, target}: {
         {!detail.transcript.some(s => s.startMs<=bookmark.atMs && s.endMs>=bookmark.atMs) && <small>No transcript at this moment.</small>}</li>)}</ul>}
     </div>
     <div className="regenerate-controls">
+      <ActiveAIProvider />
       <label className="check"><input type="checkbox" disabled={locked || !!editing} checked={replaceEdits} onChange={e => setReplaceEdits(e.target.checked)}/>Replace edited text on regeneration (asks for confirmation)</label>
       <button disabled={locked || meeting.recordingStatus!=='completed' || !!editing} onClick={() => void command({type:'notes', id:meeting.id, section:'all', replaceEdits})}>{meeting.notesStatus==='processing' ? 'Generating notes…' : detail.insights ? 'Regenerate all notes' : 'Generate notes'}</button>
     </div>
