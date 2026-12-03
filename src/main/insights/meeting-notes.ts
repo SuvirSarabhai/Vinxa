@@ -6,6 +6,8 @@ import { generateNotes } from './service'
 import type { RegenerationOptions } from '../../shared/intelligence'
 import { discussionNotes } from '../../shared/notes-format'
 import { RefinementError } from '../refinement'
+import type { ProcessingProgress } from '../../shared/processing-progress'
+import { localResourceAdmission } from './resource-admission'
 
 export class MeetingNotesService {
   private running = new Map<string, Promise<void>>()
@@ -15,6 +17,7 @@ export class MeetingNotesService {
   private tail: Promise<void> = Promise.resolve()
   private closing = false
   private deferForRecording(id: string): void {
+    this.progress(id, {stage:'paused',completed:0,total:null,message:'Processing paused for recording; queued to resume afterward.'})
     this.store.notesStatus(id, 'pending', 'Background processing paused; it will retry after recording or on the next launch. Saved notes and transcript are retained.')
     this.store.db.prepare('DELETE FROM notes_queue WHERE meetingId=?').run(id)
     this.changed()
@@ -25,6 +28,10 @@ export class MeetingNotesService {
     private readonly refinement?: { ensure(id: string, signal: AbortSignal): Promise<void> }) {}
   generate(id: string, options: RegenerationOptions = {}): Promise<void> {
     if (this.closing) return Promise.resolve()
+    if(this.store.setting('notes-enabled')==='false'&&!this.store.db.prepare("SELECT 1 FROM meeting_refinements WHERE meetingId=? AND status IN ('pending','running') UNION ALL SELECT 1 FROM postprocess_stages WHERE meetingId=? AND status IN ('pending','running')").get(id,id)){
+      if(!this.store.get(id).insights)this.store.notesStatus(id,'pending','Transcription-only mode. Configure and save AI Provider to enable notes.')
+      this.changed();return Promise.resolve()
+    }
     const current = this.running.get(id)
     if (current) return current
     if (this.recordingReservations) {
@@ -70,6 +77,14 @@ export class MeetingNotesService {
     this.controllers.get(id)?.abort()
     await this.running.get(id)?.catch(() => undefined)
   }
+  async cancelForUser(id:string):Promise<void> {
+    await this.cancel(id)
+    const saved=this.store.get(id).insights!==null
+    this.store.notesStatus(id,saved?'completed':'failed','Processing cancelled by you. Saved transcript and existing notes were retained. Generate notes to retry.')
+    this.store.db.prepare('DELETE FROM notes_queue WHERE meetingId=?').run(id)
+    this.progress(id,{stage:'paused',completed:0,total:null,message:'Processing cancelled. Generate notes when you are ready to retry.'})
+  }
+  async cancelAllForUser():Promise<void>{await Promise.all([...this.controllers.keys()].map(id=>this.cancelForUser(id)))}
   async close(): Promise<void> {
     this.closing = true
     for (const controller of this.controllers.values()) controller.abort()
@@ -77,6 +92,10 @@ export class MeetingNotesService {
     await Promise.allSettled([...this.running.values(), ...this.background.values()])
   }
   isRunning(id?: string): boolean { return id ? this.running.has(id) : this.running.size > 0 || this.background.size > 0 }
+  private progress(id: string, value: ProcessingProgress): void {
+    this.store.processingProgress(id,value)
+    this.changed()
+  }
   private async run(id: string, signal: AbortSignal, options: RegenerationOptions): Promise<void> {
     if (!['completed', 'processing'].includes(this.store.meeting(id).recordingStatus)) throw new Error('Finish saving the recording before generating notes.')
     if (this.store.db.prepare("SELECT 1 FROM meetings WHERE recordingStatus IN ('recording','paused','stopping')").get()) {
@@ -95,11 +114,35 @@ export class MeetingNotesService {
         this.changed()
         return
       }
+      this.progress(id,{stage:'refinement',completed:0,total:null,message:'Preparing the saved transcript and any queued refinement…'})
       await this.refinement?.ensure(id, signal)
       signal.throwIfAborted()
       const sourceDetail = this.store.get(id)
+      if(this.store.setting('notes-enabled')==='false'){
+        this.store.notesStatus(id,'pending','Transcript processing finished. Automatic notes are disabled; configure AI Provider to enable them.')
+        this.progress(id,{stage:'paused',completed:0,total:null,message:'Transcript ready. Notes are disabled in transcription-only mode.'})
+        return
+      }
       const settings = this.settings.get()
       const provider = this.providerFactory?.() ?? new AIProcessingOrchestrator(this.settings.ai, settings.timeoutSeconds * 1000).resolve()
+      if(provider.name==='ollama'){
+        // The cheap model-catalog check must precede the CPU/RAM guard. Otherwise
+        // a busy machine disguises an absent provider as resource pressure.
+        const availability=await provider.available(signal)
+        signal.throwIfAborted()
+        if(!availability.available){
+          const message=availability.message??'Ollama is unavailable. Start Ollama and select an installed local model in AI Provider.'
+          this.store.notesStatus(id,hasSavedNotes?'completed':'pending',hasSavedNotes?'Previous notes retained. Regeneration failed: '+message:message)
+          this.progress(id,{stage:'paused',completed:0,total:null,message})
+          return
+        }
+        const waiting=await localResourceAdmission(signal)
+        if(waiting){
+          this.store.notesStatus(id,hasSavedNotes?'completed':'pending',waiting)
+          this.progress(id,{stage:'paused',completed:0,total:null,message:waiting})
+          return
+        }
+      }
       this.store.notesStatus(id, 'processing', 'Generating meeting notes.')
       this.changed()
       const section=options.section??'all'
@@ -112,21 +155,30 @@ export class MeetingNotesService {
           signal.throwIfAborted()
           this.store.db.prepare("INSERT OR REPLACE INTO postprocess_chunks VALUES(?,'notes',?,?)").run(id, key, JSON.stringify(value))
         }
-      })
+      }, value => { if(!signal.aborted)this.progress(id,value) })
       if (signal.aborted) {
         this.deferForRecording(id)
         return
       }
       if (result.status === 'completed' && result.insights) {
+        this.progress(id,{stage:'saving',completed:0,total:null,message:'Saving summary, notes, decisions and actions…'})
         if(section==='notes') result.insights.notes=discussionNotes(result.insights.notes ?? [],detail.insights?.decisions.map(item=>item.text) ?? [],detail.actions)
         this.store.replaceInsights(id, result.insights, provider.name, provider.model, result.sources, options, settings.notesLanguage)
         this.store.db.prepare("DELETE FROM postprocess_chunks WHERE meetingId=? AND stage='notes'").run(id)
+        this.progress(id,{stage:'completed',completed:1,total:1,message:'Requested meeting notes sections saved.'})
       }
-      else if (hasSavedNotes) retainPrevious(result.message)
-      else this.store.notesStatus(id, result.status === 'completed' ? 'failed' : result.status, result.message)
+      else {
+        this.progress(id,{stage:result.status==='pending'?'paused':'failed',completed:0,total:null,message:result.message.slice(0,1000)})
+        if (hasSavedNotes) retainPrevious(result.message)
+        else this.store.notesStatus(id, result.status === 'completed' ? 'failed' : result.status, result.message)
+      }
     } catch (error) {
       if (signal.aborted) this.deferForRecording(id)
-      else retainPrevious(error instanceof RefinementError ? error.message : 'Notes could not be generated or saved. Check Settings and retry.')
+      else {
+        const message=error instanceof RefinementError ? error.message : 'Notes could not be generated or saved. Check AI Provider and retry.'
+        this.progress(id,{stage:'failed',completed:0,total:null,message:message.slice(0,1000)})
+        retainPrevious(message)
+      }
     } finally { this.changed() }
   }
 }

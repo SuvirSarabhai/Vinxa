@@ -25,6 +25,8 @@ export class DiarizationStore {
   attribution(segment:Pick<TranscriptSegment,'id'|'source'|'startMs'|'endMs'>):Attribution {
     const saved=this.store.db.prepare('SELECT speakerId,confidence,status FROM speaker_assignments WHERE meetingId=? AND segmentId=?').get(this.id,segment.id) as Attribution|undefined
     if(saved?.status==='manual')return saved
+    const correction=alignSpeaker(segment,this.turns(segment.source,segment.startMs,segment.endMs).filter(turn=>turn.status==='manual'))
+    if(correction.status==='manual')return correction
     const mode=this.store.db.prepare('SELECT microphoneMode FROM diarization_sessions WHERE meetingId=?').get(this.id) as {microphoneMode:string}|undefined
     if(segment.source==='mic' && mode?.microphoneMode==='isolated')return {speakerId:'you',confidence:1,status:'confirmed'}
     return alignSpeaker(segment,this.turns(segment.source,segment.startMs,segment.endMs))

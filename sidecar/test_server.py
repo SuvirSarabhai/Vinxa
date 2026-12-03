@@ -20,7 +20,7 @@ from sidecar.server import SidecarServer
 CLI_STARTUP_SECONDS = 30  # Cold Windows interpreter/dependency imports, not live caption latency.
 
 
-async def cli_process(environment, cwd=None):
+async def cli_process(environment, cwd=None, *, transport_only=False):
     environment = dict(environment)
     environment.pop('VINXA_DIAGNOSTICS_PATH', None)
     environment.pop('VINXA_DIAGNOSTICS_DIR', None)
@@ -31,7 +31,15 @@ async def cli_process(environment, cwd=None):
         executable = sys._base_executable
         environment['PYTHONPATH'] = os.pathsep.join(filter(None, [sysconfig.get_path('purelib'), environment.get('PYTHONPATH')]))
         environment['PYTHONNOUSERSITE'] = '1'
-    return await asyncio.create_subprocess_exec(executable, '-m', 'sidecar.server',
+    # Exercise the real CLI main/auth/control/stdio lifecycle without implicitly
+    # importing or warming speech models. Real inference has separate opt-in tests.
+    # Injection is child-local Python code, never a production environment bypass.
+    arguments = ['-m', 'sidecar.server']
+    if transport_only:
+        arguments = ['-c', 'from functools import partial; from sidecar import server; '
+                     'server.SidecarServer = partial(server.SidecarServer, pipeline_factory=None); '
+                     'raise SystemExit(server.main())']
+    return await asyncio.create_subprocess_exec(executable, *arguments,
         cwd=cwd or Path(__file__).resolve().parents[1], env=environment,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
 
@@ -300,7 +308,7 @@ def test_cli_readiness_actual_process_and_stdout_privacy():
         token, session_id = secrets.token_hex(32), str(uuid.uuid4())
         environment = {**os.environ, "VINXA_SIDECAR_TOKEN": token,
                        "VINXA_SIDECAR_SESSION_ID": session_id, "VINXA_SIDECAR_GENERATION": "0"}
-        process = await cli_process(environment)
+        process = await cli_process(environment, transport_only=True)
         try:
             line = await cli_wait(process.stdout.readline(), 'listening handshake')
             assert line, 'Sidecar exited before its listening handshake; child output withheld for privacy.'

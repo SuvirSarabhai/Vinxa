@@ -25,7 +25,7 @@ export function diarizationRuntime(root:string,resourcesPath?:string):Runtime {
   const config=z.object({python:z.string(),pythonPath:z.string(),model:z.string(),sourceRoot:z.string().optional(),vad:z.string().optional()}).parse(JSON.parse(readFileSync(join(home,'runtime.json'),'utf8')))
   root=config.sourceRoot??root
   const model=process.env.VINXA_LIVE_DIARIZATION_MODEL??config.model
-  if(!existsSync(config.python)||!existsSync(model)||!existsSync(join(root,'sidecar/live_diarization.py')))throw new Error('Diarization runtime or model missing')
+  if(!existsSync(config.python)||!existsSync(config.pythonPath)||!existsSync(model)||(config.vad&&!existsSync(config.vad))||!existsSync(join(root,'sidecar/live_diarization.py')))throw new Error('Diarization runtime, speaker model, VAD or packages missing')
   return {command:config.python,args:['-u','-m','sidecar.live_diarization'],cwd:root,
     env:{...process.env,PYTHONPATH:config.pythonPath,PYTHONNOUSERSITE:'1',VINXA_LIVE_DIARIZATION_MODEL:model,...(config.vad?{VINXA_LIVE_DIARIZATION_VAD:config.vad}:{}),OMP_NUM_THREADS:'1',MKL_NUM_THREADS:'1',OPENBLAS_NUM_THREADS:'1',HF_HUB_OFFLINE:'1',TRANSFORMERS_OFFLINE:'1'}}
 }

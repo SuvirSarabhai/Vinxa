@@ -1,3 +1,4 @@
+import { LoadingIndicator } from './Loading'
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import type { RecordingConfig } from '../../../shared/contracts'
@@ -199,7 +200,7 @@ export function Setup({
               Select at least one audio source.
             </p>
           )}
-          <div className="form-actions">
+          {busy && <LoadingIndicator label={snapshot.engine.phase === 'warming' ? 'Warming local Base…' : 'Starting the recording…'} />}<div className="form-actions">
             <button type="button" disabled={busy} onClick={() => void command({ type: 'cancel' })}>
               Cancel
             </button>

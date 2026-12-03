@@ -1,9 +1,11 @@
 import Database from 'better-sqlite3'
 import { DiarizationStore } from '../diarization/store'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, existsSync, lstatSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { migrate } from './migrations'
+import { processingProgressSchema, type ProcessingProgress } from '../../shared/processing-progress'
+import { migrate, migrations } from './migrations'
 import { meetingSchema, meetingDetailSchema, librarySchema, meetingIdSchema, meetingCommandSchema, refinementCandidateSchema } from '../../shared/meetings'
 import type { Meeting, MeetingRepository, NoteSources, TranscriptRepository } from '../../shared/meetings'
 import { meetingInsightsSchema, recordingConfigSchema, transcriptSegmentSchema } from '../../shared/schemas'
@@ -23,9 +25,26 @@ export class MeetingStore implements MeetingRepository, TranscriptRepository {
   constructor(readonly userData: string) {
     mkdirSync(userData, { recursive: true })
     this.db = new Database(join(userData, 'meetings.sqlite3'))
-    try { migrate(this.db) } catch (error) { this.db.close(); throw error }
+    try {
+      const hasSchema=this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'").get()
+      const version=hasSchema?(this.db.prepare('SELECT MAX(version) version FROM schema_migrations').get() as {version:number|null}).version??0:0
+      if(hasSchema&&version<migrations.at(-1)!.version){
+        const folder=join(userData,'backups');mkdirSync(folder,{recursive:true})
+        if(lstatSync(folder).isSymbolicLink())throw new Error('Linked migration backup directory refused.')
+        const target=join(folder,`before-schema-${version}-${randomUUID()}.sqlite3`)
+        if(existsSync(target))throw new Error('Backup target already exists.')
+        this.db.prepare('VACUUM main INTO ?').run(target)
+      }
+      migrate(this.db)
+    } catch (error) { this.db.close(); throw error }
   }
   close(): void { this.db.close() }
+  processingProgress(id: string, input: ProcessingProgress): void {
+    const value = processingProgressSchema.parse(input)
+    this.db.prepare(`INSERT INTO meeting_progress(meetingId,stage,completed,total,message) VALUES (@meetingId,@stage,@completed,@total,@message)
+      ON CONFLICT(meetingId) DO UPDATE SET stage=excluded.stage,completed=excluded.completed,total=excluded.total,message=excluded.message`)
+      .run({ meetingId: id, ...value })
+  }
   create(id: string, config: RecordingConfig, startedAt: number): Meeting {
     meetingIdSchema.parse(id)
     const value = recordingConfigSchema.parse(config)
@@ -79,7 +98,8 @@ export class MeetingStore implements MeetingRepository, TranscriptRepository {
       catch { /* Invalid worker output is never offered for acceptance. */ }
     }
     const refinement = job ? { status: job.status, message: job.message, ...(candidate ? { candidate } : {}) } : undefined
-    return meetingDetailSchema.parse({ meeting, transcript: this.transcript(id), actions, speakers: names, diarization, bookmarks: bookmarks(this, id), intelligence: intelligenceMeta(this, id), refinement,
+    const progress = this.db.prepare('SELECT stage,completed,total,message FROM meeting_progress WHERE meetingId=?').get(id)
+    return meetingDetailSchema.parse({ meeting, transcript: this.transcript(id), actions, speakers: names, diarization, bookmarks: bookmarks(this, id), intelligence: intelligenceMeta(this, id), refinement, progress,
       insights: notes ? { summary: notes.summary, ...(topics.length ? {notes: topics} : {}), decisions,
         actionItems: actions.map(row => { const { id: _id, ...action } = z.object({
           id: z.string(), task: z.string(), owner: z.string().nullable(), due: z.string().nullable(), status: z.enum(['pending', 'done'])

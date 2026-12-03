@@ -60,9 +60,17 @@ export class AIProviderSettingsStore {
       if (encrypted !== undefined) this.store.setSetting(`ai-key-${selection.provider}`, encrypted)
       if (selection.provider !== 'ollama' && !this.key(selection.provider)) throw new Error('Connect and validate an API key before saving.')
       this.store.setSetting('ai-provider', JSON.stringify({ provider: selection.provider, models: { ...previous.models, [selection.provider]: selection.model }, cloudConsent: selection.provider === 'ollama' ? false : selection.cloudConsent }))
+      this.store.setSetting('notes-enabled','true')
+      this.recordConsent(selection,'meeting-insights-transcript')
       this.store.setSetting(`ai-verified-${selection.provider}`, JSON.stringify({ model: selection.model, revision: this.credentialRevision(selection.provider), at: Date.now() }))
     })()
     return this.view()
+  }
+  recordConsent(selection:AISelection,scope:string):void{
+    const events=JSON.parse(this.store.setting('ai-consent-events')??'[]') as unknown[]
+    if(!Array.isArray(events))throw new Error('Consent audit is invalid. Restore it before using cloud AI.')
+    events.push({at:Date.now(),provider:selection.provider,model:selection.model,allowed:selection.provider!=='ollama'&&selection.cloudConsent,scope,disclosureVersion:1})
+    this.store.setSetting('ai-consent-events',JSON.stringify(events))
   }
   removeKey(provider: CloudProviderId): void {
     this.store.db.transaction(() => { this.store.setSetting(`ai-key-${provider}`, ''); this.store.setSetting(`ai-verified-${provider}`, '') })()

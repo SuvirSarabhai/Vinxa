@@ -11,6 +11,15 @@ import { MeetingNotesService } from './insights/meeting-notes'
 import { NotesSettingsStore } from './insights/settings'
 
 const stores: MeetingStore[] = [], folders: string[] = [], services: MeetingNotesService[] = []
+it('retains a manual voice correction by time when refined segment IDs replace live IDs',async()=>{
+  const {store,id}=fixture(),data=new DiarizationStore(store,id)
+  data.start('shared');const registry=data.registry()
+  registry.speakers.push({id:'spk-reviewed',displayName:'Navya',source:'mic',status:'confirmed',centroid:[],observations:1,mergedInto:null});data.saveRegistry(registry)
+  data.edit({action:'correct',segmentId:'live',speakerId:'spk-reviewed'})
+  const refinement=new MeetingRefinement(store,async()=>({version:1,model:'small',processingSeconds:.1,sources:{mic:{status:'completed',sampleCount:16000,warnings:[],segments:[{text:'Reviewed refined text',start_ms:0,end_ms:900}]}}}),()=>{})
+  refinement.register(id,{language:'en',hotwords:''});await refinement.ensure(id,new AbortController().signal)
+  expect(store.get(id).diarization?.assignments['refined-mic-0']).toMatchObject({speakerId:'spk-reviewed',status:'manual'})
+})
 afterEach(async () => {
   for (const service of services.splice(0)) await service.close()
   for (const store of stores.splice(0)) if (store.db.open) store.close()

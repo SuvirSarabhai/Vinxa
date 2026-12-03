@@ -273,7 +273,14 @@ export class SidecarManager {
     let didExit = false, handshake = false, stdout = ''
     let socket: WebSocket | undefined
     let health: ReturnType<typeof setInterval> | undefined
-    const fail = (message: string): void => { this.available = false; done.resolve(message) }
+    let failed=false
+    const fail = (message: string): void => {
+      if(failed)return
+      failed=true;this.available=false
+      // Publish loss of readiness before waiting for a native child to be reaped.
+      if(!this.stopping)this.status('restarting')
+      done.resolve(message)
+    }
     this.finishGeneration = fail
     const token = randomBytes(32).toString('hex')
     const environment: NodeJS.ProcessEnv = { ...process.env, ...this.options.runtime.env,
@@ -358,7 +365,7 @@ export class SidecarManager {
               } else this.options.onStatus(event)
               if (!health && event.status !== 'stopped') health = setInterval(() => {
                 if (!this.stopping && !this.lifecycleRequests && ![...this.pending.values()].some((request) => request.type === 'ping')) {
-                  void this.request('ping').catch(() => fail('Sidecar health check timed out'))
+                  void this.request('ping',{},this.options.requestMs??1500).catch(() => fail('Sidecar health check timed out'))
                 }
               }, this.options.healthMs ?? 5000)
             } else if (event.type === 'error') {

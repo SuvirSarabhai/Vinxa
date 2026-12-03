@@ -21,6 +21,11 @@ export async function refineSpeakers(store:MeetingStore,id:string,root:string,si
   const files=await managedFiles(store.userData,id,sources.map(s=>s[1]))
   if(sources.some(s=>!files.files.includes(s[1])))throw new Error('Saved audio is missing.')
   const registry=data.registry(),turns:SpeakerTurn[]=[]
+  const cloudTurns=store.db.prepare("SELECT source,startMs,endMs,speakerId,confidence,status FROM speaker_turns WHERE meetingId=? AND speakerId LIKE 'dg-%'").all(id) as SpeakerTurn[]
+  const cloudEnds={mic:0,system:0};for(const turn of cloudTurns)cloudEnds[turn.source]=Math.max(cloudEnds[turn.source],turn.endMs)
+  const cloudEnd=(source:'mic'|'system')=>cloudEnds[source]
+  const manualTurns=store.db.prepare("SELECT source,startMs,endMs,speakerId,confidence,status FROM speaker_turns WHERE meetingId=? AND status='manual'").all(id) as SpeakerTurn[]
+  turns.push(...cloudTurns,...manualTurns)
   let pending:((e:Evidence)=>void)|undefined, reject:((e:Error)=>void)|undefined, failure:string|undefined
   // Resolve the runtime before constructing the worker so unavailable setups
   // fail immediately without leaving a pending inference promise.
@@ -54,6 +59,7 @@ export async function refineSpeakers(store:MeetingStore,id:string,root:string,si
         const bytes=header.readUInt32LE(40)
         if(bytes>16000*2*3600)throw new Error('Refinement is limited to one hour per source; live labels remain available.')
         for(let offset=0;offset<bytes;offset+=64000){
+          if((offset+Math.min(64000,bytes-offset))/32<=cloudEnd(source))continue
           const pcm=Buffer.alloc(Math.min(64000,bytes-offset));const {bytesRead}=await file.read(pcm,0,pcm.length,44+offset)
           if(bytesRead!==pcm.length)throw new Error('Saved WAV is incomplete.')
           const key=createHash('sha256').update(JSON.stringify([1,source,offset,modelIdentity])).update(pcm).digest('hex')
@@ -63,7 +69,10 @@ export async function refineSpeakers(store:MeetingStore,id:string,root:string,si
           signal?.throwIfAborted()
           if(!cached.success)store.db.prepare("INSERT OR REPLACE INTO postprocess_chunks VALUES(?,'speakers',?,?)").run(id,key,JSON.stringify(e))
           const attribution=e.embedding?registry.assign(e.embedding,source,e.speechMs):{...unknown}
-          for(const [a,b] of e.spans)if(b>a&&b<=pcm.length/2)turns.push({...attribution,source,startMs:Math.floor((offset/2+a)/16),endMs:Math.floor((offset/2+b)/16)})
+          for(const [a,b] of e.spans)if(b>a&&b<=pcm.length/2){
+            const startMs=Math.max(cloudEnd(source),Math.floor((offset/2+a)/16)),endMs=Math.floor((offset/2+b)/16)
+            if(endMs>startMs)turns.push({...attribution,source,startMs,endMs})
+          }
           if(turns.length>20000)throw new Error('Too many speech boundaries; live labels retained.')
         }
       }finally{await file.close()}

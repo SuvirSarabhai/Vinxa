@@ -8,9 +8,15 @@ vi.mock('./speech-service', () => ({ initializeAppSpeech: fake.initialize,
 vi.mock('./db/repository', () => ({ MeetingStore: class { setting() { return '{"speechModel":"small"}' } } }))
 vi.mock('./phase2', () => ({ installPhase2: fake.installPhase2 }))
 vi.mock('./audio/capture-test', () => ({ startCaptureTest: fake.capture }))
+// Startup lifecycle tests must not touch a real profile, install a process-wide
+// logger, or run encryption/reset work. Those services have independent tests.
+vi.mock('./private-logging', () => ({ installPrivateLogging: vi.fn() }))
+vi.mock('./workspace-reset', () => ({ applyProfileReset: vi.fn().mockResolvedValue(false), completeProfileReset: vi.fn() }))
+vi.mock('./phase5/encryption', () => ({ applyRequestedEncryption: vi.fn().mockResolvedValue(undefined) }))
+vi.mock('./phase5/speech', () => ({ applySpeechTuning: vi.fn() }))
 vi.mock('./fixture-player', () => ({ FixturePlayer: class { stop() {} } }))
 vi.mock('electron', () => ({
-  session:{defaultSession:{webRequest:{onBeforeRequest:fake.intercept}}},
+  session:{defaultSession:{webRequest:{onBeforeRequest:fake.intercept},setPermissionRequestHandler:vi.fn(),setPermissionCheckHandler:vi.fn()}},
   app: { requestSingleInstanceLock: () => true, whenReady: () => Promise.resolve(),
     getAppPath: () => 'D:/test', getPath: () => 'D:/test', quit: fake.quit, exit: fake.exit,
     on: (name: string, callback: any) => fake.handlers.set(name, callback) },

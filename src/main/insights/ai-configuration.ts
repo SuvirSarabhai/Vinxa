@@ -102,6 +102,7 @@ export class AIProviderConfiguration {
         return { view, tested: true, draftKey: false, message: 'Configuration saved. Future generation and explicit regeneration use this provider for Summary, Notes, Decisions and Actions. Saved meetings have not been regenerated.' }
       }
       this.verified.delete(selection.provider)
+      this.settings.recordConsent(selection,'structured-connection-test')
       const provider = createAIProvider(selection, this.key(selection.provider), this.timeoutMs(), this.fetcher(selection.provider), () => true)
       const availability = await provider.available(this.controller.signal)
       if (!availability.available) throw new Error(availability.message || 'The provider is unavailable.')

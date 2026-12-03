@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { aiProviderLabels, aiProviderSchema } from '../../../shared/ai-provider'
+import { LoadingIndicator, useModuleLoading } from './Loading'
 import type { AIConfigurationCommand, AIProviderId, AIProviderView } from '../../../shared/ai-provider'
 
 export function AIProviderSettings() {
@@ -10,12 +11,13 @@ export function AIProviderSettings() {
   const [drafts, setDrafts] = useState<Partial<Record<AIProviderId, boolean>>>({})
   const [busy, setBusy] = useState(false), [tested, setTested] = useState(false)
   const [message, setMessage] = useState(''), [error, setError] = useState('')
+  useModuleLoading(!view && !error, 'Loading AI provider settings…')
   useEffect(() => {
     let active = true
     void window.vinxaMeetings.aiProvider({ type: 'view' }).then(result => {
       if (!active) return
       setView(result.view); setProvider(result.view.provider); setModel(result.view.model); setConsent(result.view.cloudConsent)
-    }).catch(() => { if (active) setError('AI Provider settings could not be loaded. Reopen Settings and try again.') })
+    }).catch(() => { if (active) setError('AI Provider settings could not be loaded. Reopen AI Provider and try again.') })
     return () => { active = false }
   }, [])
   async function run(command: AIConfigurationCommand): Promise<void> {
@@ -38,6 +40,7 @@ export function AIProviderSettings() {
   const canTest = !!view && !!model && (!cloud || consent && (profile?.keyConfigured || drafts[provider]))
   return <section className="panel notes-settings" aria-labelledby="ai-provider-heading">
     <h2 id="ai-provider-heading">AI Provider</h2>
+    {busy && <LoadingIndicator label="Working with the selected AI provider…" />}
     <p className="muted">One provider and model generate Summary, Notes, Decisions and Actions, including individual section regeneration.</p>
     {view && <p>Active for future generation: <strong>{aiProviderLabels[view.provider]}</strong> · {view.model || 'No model configured'}.</p>}
     <label className="field">AI provider<select aria-label="AI provider" value={provider} disabled={!view || busy} onChange={event => {
@@ -85,5 +88,5 @@ export function ActiveAIProvider() {
     refresh(); const off = window.vinxaMeetings.onChange(refresh)
     return () => { active = false; off() }
   }, [])
-  return <p className="field-help">{view ? <>Next generation: <strong>{aiProviderLabels[view.provider]}</strong> · {view.model || 'Select a model in Settings'}. {view.provider === 'ollama' ? 'Meeting insights stay local.' : 'Transcript content is sent to this cloud provider.'}</> : 'Configure the global AI provider in Settings before generating meeting insights.'}</p>
+  return <p className="field-help">{view ? <>Next generation: <strong>{aiProviderLabels[view.provider]}</strong> · {view.model || 'Select a model in AI Provider'}. {view.provider === 'ollama' ? 'Meeting insights stay local.' : 'Transcript content is sent to this cloud provider.'}</> : 'Configure AI Provider in the sidebar before generating meeting insights.'}</p>
 }

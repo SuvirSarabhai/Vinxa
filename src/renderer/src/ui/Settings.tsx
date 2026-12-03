@@ -3,10 +3,8 @@ import type { FormEvent } from 'react'
 import { defaultHotkeys, hotkeysSchema } from '../../../shared/phase2'
 import type { Hotkeys, Phase2Snapshot } from '../../../shared/phase2'
 import { Icon } from './Icon'
-import { SpeechSettings } from './SpeechSettings'
-import { NotesSettings } from './NotesSettings'
-import { AIProviderSettings } from './AIProviderSettings'
 import { PrivacyStatus } from './PrivacyStatus'
+import { WorkspaceSettings } from './WorkspaceSettings'
 import type { CommandHandler } from './session'
 import { MicrophoneControl, MicrophoneDisclosure } from './MicrophoneControl'
 
@@ -88,7 +86,7 @@ export function Settings({
     setSaved(await command({ type: 'hotkeys', value: result.data }))
   }
   return (
-    <>{snapshot.mode !== 'demo' && <SpeechSettings />}<div className="settings-layout">
+    <><p className="muted">Speech models are in Transcription. Notes providers are in AI Provider.</p><div className="settings-layout">
       <section className="panel settings-main">
         <div className="section-heading">
           <span className="icon-tile">
@@ -216,6 +214,6 @@ export function Settings({
           </p>
         </section>
       </aside>
-    </div>{snapshot.mode !== 'demo' && <><AIProviderSettings /><PrivacyStatus snapshot={snapshot} command={command}/><NotesSettings /></>}</>
+    </div>{snapshot.mode !== 'demo' && <><PrivacyStatus snapshot={snapshot} command={command}/><WorkspaceSettings/></>}</>
   )
 }

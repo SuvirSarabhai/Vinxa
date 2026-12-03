@@ -1,3 +1,4 @@
+import { LoadingIndicator, LoadingSpinner, useModuleLoading } from './Loading'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { LibraryData, MeetingDetail, MeetingCommand } from '../../../shared/meetings'
 import { timestamp } from './session'
@@ -5,6 +6,8 @@ import { Icon } from './Icon'
 import type { SearchResult } from '../../../shared/phase4'
 import { MeetingSearch } from './MeetingSearch'
 import { MeetingDetailView } from './MeetingIntelligence'
+import { LibraryStorageMetrics } from './WorkspaceSettings'
+import { FailureNotice } from './FailureNotice'
 export { MeetingDetailView } from './MeetingIntelligence'
 
 function date(value: number): string { return new Date(value).toLocaleString() }
@@ -27,13 +30,16 @@ export function SavedMeetings({ openTarget }: { openTarget?: SearchResult | null
   const [notice,setNotice]=useState('')
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
+  const [busyLabel, setBusyLabel] = useState('')
+  const moduleLoading = !error && (!library || !!selected && detail?.meeting.id !== selected)
+  useModuleLoading(moduleLoading, selected ? 'Loading meeting…' : 'Loading saved meetings…')
   const [reviewFilter, setReviewFilter] = useState('all')
   const visibleMeetings = library?.meetings.filter(meeting => reviewFilter==='all' || (reviewFilter==='reviewed')===Boolean(meeting.reviewedAt)) ?? []
   const request = useRef(0)
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (foreground = false) => {
     const selectedId = selection.current
     const sequence = ++request.current
-    setLoading(true)
+    if (foreground) { setLoading(true); setError('') }
     try {
       const [data, saved] = await Promise.all([window.vinxaMeetings.list(), selectedId ? window.vinxaMeetings.get(selectedId) : Promise.resolve(null)])
       if (sequence !== request.current) return
@@ -42,13 +48,14 @@ export function SavedMeetings({ openTarget }: { openTarget?: SearchResult | null
     finally { if (sequence === request.current) setLoading(false) }
   }, [])
   useEffect(() => {
-    void refresh()
+    void refresh(true)
     const off = window.vinxaMeetings.onChange(() => void refresh())
     return () => { request.current++; off() }
   }, [refresh, selected])
   async function command(value: MeetingCommand): Promise<boolean> {
     if (busy) return false
     setBusy(true); setError('')
+    setBusyLabel(['notes', 'refinement'].includes(value.type) ? '' : 'Updating the meeting…')
     try { await window.vinxaMeetings.command(value); await refresh(); return true }
     catch (error) { setError(message(error)); return false }
     finally { setBusy(false) }
@@ -56,6 +63,7 @@ export function SavedMeetings({ openTarget }: { openTarget?: SearchResult | null
   async function manage(kind:'markdown'|'pdf'|'delete'|'recover'):Promise<void>{
     if(!selected||busy)return
     setBusy(true);setError('');setNotice('')
+    setBusyLabel(kind === 'delete' ? 'Deleting the meeting…' : kind === 'recover' ? 'Recovering the meeting…' : 'Exporting the meeting…')
     try{
       if(kind==='delete'){
         const result=await window.vinxaMeetings.deleteMeeting(selected)
@@ -66,10 +74,11 @@ export function SavedMeetings({ openTarget }: { openTarget?: SearchResult | null
     finally{setBusy(false)}
   }
   return <div className="library-layout">
+    <LibraryStorageMetrics/>
     {!selected&&<MeetingSearch open={result=>{setTarget(result);setSelected(result.meetingId);setDetail(null)}}/>}
     <div className="library-toolbar">
       {selected && <button onClick={() => { setSelected(null); setDetail(null) }}>Back to library</button>}
-      <button onClick={() => void refresh()} disabled={loading || busy}>Refresh</button>
+      <button onClick={() => void refresh(true)} disabled={loading || busy} aria-busy={loading}>{loading && !moduleLoading && <LoadingSpinner />}Refresh</button>
       {!selected && <label>Review status <select aria-label="Review status" value={reviewFilter} onChange={e => setReviewFilter(e.target.value)}>
         <option value="all">All meetings</option><option value="reviewed">Reviewed</option><option value="unreviewed">Not reviewed</option>
       </select></label>}
@@ -81,10 +90,9 @@ export function SavedMeetings({ openTarget }: { openTarget?: SearchResult | null
       </>}
       {library && <p>{library.stats.totalMeetings} meetings · {library.stats.pendingActions} pending actions</p>}
     </div>
-    {error && <p className="error message" role="alert">{error}</p>}
-    {notice&&<p className="notice" role="status">{notice}</p>}
-    {loading && <p role="status">Loading saved meetings…</p>}
-    {selected ? detail && <MeetingDetailView detail={detail} command={command} busy={busy} target={target} /> :
+    {error && <FailureNotice message={error}/>}
+    {notice&&<p className="notice" role="status">{notice}</p>}{busy && busyLabel && <LoadingIndicator label={busyLabel} />}
+    {selected ? detail?.meeting.id === selected && <MeetingDetailView detail={detail} command={command} busy={busy} target={target} /> :
       library && (!library.meetings.length ? <section className="panel empty-state"><Icon name="library" />
         <h2>No saved meetings yet</h2><p>Start a local session to save its transcript and audio here.</p></section> :
         <div className="saved-meeting-list">{!visibleMeetings.length && <p>No meetings match this review status.</p>}{visibleMeetings.map(meeting => <article className="panel current-meeting" key={meeting.id}>

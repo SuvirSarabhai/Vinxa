@@ -11,6 +11,11 @@ export class NetworkGuard {
  private policy=()=>false
  private aiPolicy:()=>{provider:AIProviderId;cloudConsent:boolean}=()=>({provider:'ollama',cloudConsent:false})
  configureAI(policy:typeof this.aiPolicy):void{this.aiPolicy=policy}
+ recordSalesforceRequest(url:URL):void{
+  if(url.protocol!=='https:'||!/^[-a-z0-9.]+\.my\.salesforce\.com$/i.test(url.hostname)||url.username||url.password||url.port||url.hash||url.search)throw new Error('Salesforce request refused by network policy.')
+  this.counters.allowedCloud++
+  this.persist?.(this.status())
+ }
  aiFetcher(provider:AIProviderId,probe=false):Fetcher{
   return async(input,init)=>{
    const value=typeof input==='string'?input:input instanceof URL?input.toString():input.url

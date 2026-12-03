@@ -50,7 +50,7 @@ export class SpeechService {
     } }
     // Keep the displayed configuration and restarted child processes aligned.
     this.manager = new SidecarManager({ runtime: speechRuntime, keepWarm: true, protocolVersion: 2,
-      readyMs: 180000,
+      readyMs: 180000, healthMs:1000,
       ...(twoStage ? { finalizationMs: 60000 } : {}),
       onTranscript: (segment) => {
         if (this.bridge?.permitsTranscript(segment)) {
@@ -92,6 +92,12 @@ export class SpeechService {
       throw error
     })
     return this.initialization
+  }
+  async restart():Promise<void>{
+    if(this.shuttingDown||this.bridge?.active)throw new Error('Finish the current recording before restarting speech.')
+    await this.manager.stop()
+    this.initialization=undefined;this.initializationFailed=false
+    await this.initialize()
   }
 
   createBridge(owner: RecordingOwner, window: SpeechWindow = this.target): RecordingSpeechBridge {
@@ -136,7 +142,7 @@ export class SpeechService {
 let appSpeech: SpeechService | undefined
 export function getAppSpeech(): SpeechService | undefined { return appSpeech }
 
-export async function initializeAppSpeech(window: BrowserWindow, preference = 'default'): Promise<void> {
+export async function initializeAppSpeech(window: BrowserWindow, preference = 'default', fallbackBase = false): Promise<void> {
   try {
     if (!statusHandlerRegistered) {
       ipcMain.handle(ipcChannels.engineStatusGet, (event) => {
@@ -147,10 +153,10 @@ export async function initializeAppSpeech(window: BrowserWindow, preference = 'd
     }
     if (appSpeech) { await appSpeech.initialize(); return }
     const sourceRoot = process.env.VINXA_SIDECAR_SOURCE ?? app.getAppPath()
-    const twoStage = speechTuning(app.getPath('userData')).twoStage
+    const twoStage = fallbackBase || speechTuning(app.getPath('userData')).twoStage
     // applySpeechTuning has already resolved UI settings into absent environment
     // values. A legacy model stored with notes must not override this choice.
-    const model = twoStage ? 'base' : process.env.VINXA_SPEECH_MODEL || (preference === 'default' ? 'base.en' : preference)
+    const model = fallbackBase ? 'base' : twoStage ? 'base' : process.env.VINXA_SPEECH_MODEL || (preference === 'default' ? 'base.en' : preference)
     const runtime = resolveSidecarRuntime({ appPath: sourceRoot,
       resourcesPath: process.resourcesPath, packaged: app.isPackaged && !process.env.VINXA_SIDECAR_SOURCE },
       process.env.VINXA_SIDECAR_PYTHON, model)

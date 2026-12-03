@@ -54,7 +54,8 @@ export function alignSpeaker(segment: {source:'mic'|'system';startMs:number;endM
     if(b<=a)continue
     const g=groups.get(t.speakerId) ?? {intervals:[],confidence:1,status:'confirmed'}
     g.intervals.push([a,b]);g.confidence=Math.min(g.confidence,t.confidence)
-    if(t.status==='tentative')g.status='tentative'
+    if(t.status==='manual')g.status='manual'
+    else if(t.status==='tentative'&&g.status!=='manual')g.status='tentative'
     groups.set(t.speakerId,g)
   }
   const ranked=[...groups].map(([speakerId,g])=>({speakerId,...g,coverage:covered(g.intervals)})).sort((a,b)=>b.coverage-a.coverage)

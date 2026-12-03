@@ -74,7 +74,7 @@ function TranscriptView({ snapshot }: { snapshot: Phase2Snapshot }) {
           <h3>
             {snapshot.state === 'recording'
               ? 'Listening for your first words'
-              : snapshot.mode === 'online' ? 'Ready for online transcription' : 'Ready to transcribe locally'}
+              : snapshot.mode === 'online' && snapshot.engine.provider !== 'local' ? 'Ready for online transcription' : 'Ready to transcribe locally'}
           </h3>
           <p>
             {snapshot.state === 'recording'
@@ -84,7 +84,7 @@ function TranscriptView({ snapshot }: { snapshot: Phase2Snapshot }) {
           <small>
             {snapshot.mode === 'demo'
               ? 'Written sample transcript. No audio is captured.'
-              : snapshot.mode === 'online' ? 'Selected audio is processed by Deepgram in the cloud.' : 'Your live transcript is processed on this laptop.'}
+              : snapshot.mode === 'online' && snapshot.engine.provider !== 'local' ? 'Selected audio is processed by Deepgram in the cloud.' : 'Your live transcript is processed on this laptop.'}
           </small>
         </div>
       )}

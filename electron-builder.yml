@@ -1,5 +1,14 @@
 appId: com.vinxa.desktop
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
 productName: Vinxa Desktop
+extraFiles:
+  - from: scripts/uninstall-and-delete-data.cmd
+    to: Uninstall-and-delete-data.cmd
 directories:
   buildResources: resources
   output: release

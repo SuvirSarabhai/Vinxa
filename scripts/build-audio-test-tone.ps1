@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
-& 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\Common7\Tools\Launch-VsDevShell.ps1' -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
+. (Join-Path $PSScriptRoot 'initialize-native-build.ps1')
 $output = Join-Path $repo 'build\meeting-audio'
 New-Item -ItemType Directory -Force -Path $output | Out-Null
 Push-Location $output

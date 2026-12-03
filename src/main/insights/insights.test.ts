@@ -16,6 +16,15 @@ function provider(content = JSON.stringify(insights)) {
 function fetchJson(value: unknown, status = 200) {
   return vi.fn<typeof fetch>().mockResolvedValue(new Response(JSON.stringify(value), { status }))
 }
+
+it('reports completed validated chunks while provider calls remain indeterminate',async()=>{
+  const progress=vi.fn()
+  const result=await generateNotes(provider(),[segment],6000,undefined,'en',undefined,'all',undefined,progress)
+  expect(result.status).toBe('completed')
+  expect(progress.mock.calls.map(([value])=>[value.stage,value.completed,value.total])).toEqual([
+    ['provider',0,null],['chunks',0,1],['chunks',1,1]
+  ])
+})
 describe('notes providers (mock HTTP)', () => {
   it('checks an installed Ollama model and uses structured offline JSON output', async () => {
     const fetcher = fetchJson({ models: [{ name: 'local:latest' }] })

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { RecordingConfig } from '../../../shared/contracts'
 import type { MeetingAudioDiscovery } from '../../../shared/meeting-audio'
+import { LoadingIndicator } from './Loading'
 
 export function MeetingAudioPicker({ config, change, busy, ready }: {
   config: RecordingConfig; change(value: RecordingConfig): void; busy: boolean; ready(value: boolean): void
@@ -44,6 +45,7 @@ export function MeetingAudioPicker({ config, change, busy, ready }: {
     finally { setLoading(false) }
   }
   return <fieldset className="audio-options">
+    {loading && <LoadingIndicator label="Checking meeting audio sources…" />}
     <legend>Meeting audio</legend>
     <label className="field">Capture mode
       <select aria-label="Capture mode" value={config.captureMode ?? 'meeting'} disabled={busy || loading || !config.systemAudioEnabled}

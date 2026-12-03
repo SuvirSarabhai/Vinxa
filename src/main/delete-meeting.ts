@@ -1,4 +1,6 @@
-import {open,unlink,rmdir} from 'node:fs/promises'
+import {open,unlink,rmdir,readdir,lstat} from 'node:fs/promises'
+import { join } from 'node:path'
+import Database from 'better-sqlite3'
 import type {MeetingStore} from './db/repository'
 import { removeConsent } from './consent-log'
 import {managedFiles} from './managed-files'
@@ -16,6 +18,23 @@ export async function eraseFile(path:string):Promise<void>{
  }finally{await file.close()}
  await unlink(path)
 }
+async function removeMigrationCopies(store:MeetingStore,id:string):Promise<void>{
+ const folder=join(store.userData,'backups')
+ let entries:string[]
+ try{if((await lstat(folder)).isSymbolicLink())throw new Error('Linked backup directory refused.');entries=await readdir(folder)}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error}
+ for(const name of entries){
+  if(!/^before-schema-\d+-[a-f0-9-]+\.sqlite3$/i.test(name))continue
+  const path=join(folder,name),info=await lstat(path)
+  if(info.isSymbolicLink()||info.nlink>1||!info.isFile())throw new Error('Unsafe migration backup refused.')
+  const backup=new Database(path,{readonly:true,fileMustExist:true})
+  let contains=false
+  try{contains=!!backup.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meetings'").get()&&!!backup.prepare('SELECT 1 FROM meetings WHERE id=?').get(id)}finally{backup.close()}
+  if(contains){
+   await eraseFile(path)
+   for(const suffix of ['-wal','-shm']){try{const entry=await lstat(path+suffix);if(entry.isSymbolicLink()||entry.nlink>1)throw new Error('Unsafe backup journal.');await eraseFile(path+suffix)}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error}}
+  }
+ }
+}
 export async function deleteMeeting(store:MeetingStore,id:string,erase=eraseFile):Promise<void>{
  assertMeetingIdle(store,id)
  if(store.db.prepare("SELECT 1 FROM meetings WHERE recordingStatus IN ('recording','paused','stopping','processing') OR notesStatus='processing'").get())throw new Error('Finish other recording or notes jobs before deleting.')
@@ -23,12 +42,13 @@ export async function deleteMeeting(store:MeetingStore,id:string,erase=eraseFile
  const paths=await managedFiles(store.userData,id,[meeting.microphoneAudioPath,meeting.systemAudioPath])
  store.db.transaction(()=>{
   store.db.prepare("INSERT INTO deletion_jobs VALUES (?,'files',NULL) ON CONFLICT(meetingId) DO UPDATE SET error=NULL").run(id)
-  for(const table of ['refinement_chunks','postprocess_chunks','postprocess_stages','speaker_edits','speaker_assignments','speaker_turns','voice_speakers','diarization_sessions','bookmarks','crm_deliveries','meeting_refinements','notes_sections','notes_versions','insight_meta','note_evidence','transcript_segments','meeting_notes','decisions','action_items','notes_queue'])store.db.prepare('DELETE FROM '+table+' WHERE meetingId=?').run(id)
+  for(const table of ['meeting_progress','refinement_chunks','postprocess_chunks','postprocess_stages','speaker_edits','speaker_assignments','speaker_turns','voice_speakers','diarization_sessions','bookmarks','crm_deliveries','meeting_refinements','notes_sections','notes_versions','insight_meta','note_evidence','transcript_segments','meeting_notes','decisions','action_items','notes_queue'])store.db.prepare('DELETE FROM '+table+' WHERE meetingId=?').run(id)
   store.db.prepare('DELETE FROM notes_fts WHERE meetingId=?').run(id)
   store.notesStatus(id,'failed','Deletion in progress. If interrupted, use Delete meeting again to finish.')
  })()
  try{
   await removeConsent(store.userData, id)
+  await removeMigrationCopies(store,id)
   for(const path of paths.files)await erase(path)
   for(const path of paths.directories)await rmdir(path)
   const residue=await managedFiles(store.userData,id)
@@ -36,7 +56,7 @@ export async function deleteMeeting(store:MeetingStore,id:string,erase=eraseFile
   const checkpoint=()=>{const rows=store.db.pragma('wal_checkpoint(TRUNCATE)') as {busy:number}[];if(rows.some(row=>row.busy))throw new Error('Database checkpoint is busy.')}
   checkpoint()
   store.db.exec('VACUUM')
-  for(const table of ['refinement_chunks','postprocess_chunks','postprocess_stages','speaker_edits','speaker_assignments','speaker_turns','voice_speakers','diarization_sessions','bookmarks','crm_deliveries','remote_speakers','notes_sections','notes_versions','insight_meta','note_evidence','transcript_segments','meeting_notes','decisions','action_items','notes_fts','note_sources'])
+  for(const table of ['meeting_progress','refinement_chunks','postprocess_chunks','postprocess_stages','speaker_edits','speaker_assignments','speaker_turns','voice_speakers','diarization_sessions','bookmarks','crm_deliveries','remote_speakers','notes_sections','notes_versions','insight_meta','note_evidence','transcript_segments','meeting_notes','decisions','action_items','notes_fts','note_sources'])
    if(store.db.prepare('SELECT 1 FROM '+table+' WHERE meetingId=?').get(id))throw new Error('Meeting records remain.')
   store.db.prepare('DELETE FROM meetings WHERE id=?').run(id)
   checkpoint()

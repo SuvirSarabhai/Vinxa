@@ -26,6 +26,14 @@ function result(final: boolean) {
     { word: 'Hello', start: 0, end: .1, speaker: 0 }, { word: 'Navya', start: .1, end: .2, speaker: 1 }
   ] }] } }
 }
+it('keeps absent cloud speaker labels unknown and reports missing diarization once',async()=>{
+  const socket=new Socket(),notice=vi.fn(),segments:TranscriptSegment[]=[]
+  const stream=new DeepgramStream({source:'system',meetingId:'meeting',personalMic:false,url:deepgramUrl('en',''),key:'fixture',createSocket:()=>socket as unknown as WebSocket,transcript:segment=>segments.push(segment),failure:vi.fn(),notice})
+  const opening=stream.open();socket.opened();await opening;stream.send(new Uint8Array(3200),frame(0))
+  const response=result(true);response.channel.alternatives[0].words=response.channel.alternatives[0].words.map(({speaker:_speaker,...word})=>word) as typeof response.channel.alternatives[0]['words']
+  socket.message(response)
+  expect(segments.every(segment=>segment.speakerId==='unknown')).toBe(true);expect(notice).toHaveBeenCalledOnce();stream.abort()
+})
 it('configures multilingual English/Hindi hints without putting the key in the URL', () => {
   const url = new URL(deepgramUrl('hinglish', 'Navya, Devansh'))
   expect(url.searchParams.getAll('language_hint')).toEqual(['en', 'hi'])
@@ -82,4 +90,21 @@ it('sends keepalive during silence and bounds startup when the server never open
   const work = stalled.stream.open()
   const rejected = expect(work).rejects.toThrow('timed out')
   await vi.advanceTimersByTimeAsync(15000); await rejected
+})
+
+it('does not resurrect pre-mute words from delayed cloud results after the microphone reopens',async()=>{
+  const {stream,socket,transcript}=fixture()
+  const opening=stream.open();socket.opened();await opening
+  stream.send(new Uint8Array(3200),frame(0)); stream.send(new Uint8Array(3200),frame(1600))
+  socket.message(result(false))
+  stream.discardPending()
+  const cutoff=transcript.length
+  socket.message(result(true))
+  expect(transcript.slice(cutoff).some(segment=>segment.text)).toBe(false)
+  stream.send(new Uint8Array(3200),frame(16000))
+  socket.message({type:'Results',start:.2,duration:.1,is_final:true,channel:{alternatives:[{
+    transcript:'Resumed',words:[{word:'Resumed',start:.2,end:.3,speaker:0}]
+  }]}})
+  expect(transcript.at(-1)).toMatchObject({text:'Resumed',startMs:1000,endMs:1100,isFinal:true})
+  stream.abort()
 })

@@ -1,3 +1,4 @@
+import { LoadingSpinner, useModuleLoading } from './Loading'
 import { useEffect, useState } from 'react'
 import { notesSettingsSchema } from '../../../shared/meetings'
 import type { NotesSettings as Settings } from '../../../shared/meetings'
@@ -7,6 +8,7 @@ export function NotesSettings() {
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const [error, setError] = useState('')
+  useModuleLoading(!loaded && !error, 'Loading notes settings…')
   useEffect(() => {
     let active = true
     void window.vinxaMeetings.settings().then(value => {
@@ -27,7 +29,7 @@ export function NotesSettings() {
         setSettings(saved); setNotice('Notes settings saved.')
       }).catch(error => setError(error instanceof Error ? error.message : 'Settings could not be saved.')).finally(() => setBusy(false))
     }}>
-      <p className="field-help">Transcription language, model and refinement are configured in Speech configuration above. Notes language only controls generated notes.</p>
+      <p className="field-help">Transcription language, model and refinement are configured on the Transcription page. Notes language only controls generated notes.</p>
       <label className="field">Notes language<select aria-label="Notes language" value={settings.notesLanguage} disabled={!loaded || busy}
         onChange={event => setSettings({...settings, notesLanguage: notesSettingsSchema.shape.notesLanguage.parse(event.target.value)})}>
         <option value="en">English</option><option value="hi">Hindi</option><option value="original">Original meeting language</option>
@@ -39,7 +41,7 @@ export function NotesSettings() {
         onChange={event => setSettings({ ...settings, timeoutSeconds: Number(event.target.value) })} /></label>
       {error && <p className="error" role="alert">{error}</p>}
       {notice && <p className="success" role="status">{notice}</p>}
-      <button className="primary" disabled={!loaded || busy}>{busy ? 'Saving…' : 'Save notes settings'}</button>
+      <button className="primary" disabled={!loaded || busy} aria-busy={busy}>{busy && <LoadingSpinner />}{busy ? 'Saving…' : 'Save notes settings'}</button>
     </form>
   </section>
 }

@@ -1,13 +1,6 @@
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
-$vsRoot = 'C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools'
-$devShell = Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1'
-if (!(Test-Path -LiteralPath $devShell)) { throw 'Install Visual Studio 2022 C++ Build Tools and Windows SDK 10.0.26100.0.' }
-& $devShell -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
-$sdk = '10.0.26100.0'
-$kit = 'C:\Program Files (x86)\Windows Kits\10'
-$env:INCLUDE = "$kit\Include\$sdk\ucrt;$kit\Include\$sdk\shared;$kit\Include\$sdk\um;$env:INCLUDE"
-$env:LIB = "$kit\Lib\$sdk\ucrt\x64;$kit\Lib\$sdk\um\x64;$env:LIB"
+. (Join-Path $PSScriptRoot 'initialize-native-build.ps1')
 $output = Join-Path $repo 'build\meeting-audio'
 New-Item -ItemType Directory -Force -Path $output | Out-Null
 Push-Location $output

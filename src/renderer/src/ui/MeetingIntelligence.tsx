@@ -4,6 +4,7 @@ import type { IntelligenceEdit, IntelligenceSection } from '../../../shared/inte
 import type { SearchResult } from '../../../shared/phase4'
 import { transcriptSpeaker } from '../../../shared/speaker-label'
 import { RefinementReview } from './RefinementReview'
+import { ProcessingProgress } from './ProcessingProgress'
 import { actionSentence, discussionNotes, notesText, recordText } from '../../../shared/notes-format'
 import { timestamp } from './session'
 import { Icon } from './Icon'
@@ -60,12 +61,19 @@ export function MeetingDetailView({detail, command, busy, target}: {
     <div className="section-heading"><span className="icon-tile"><Icon name="transcript"/></span><div><h2>{meeting.title}</h2>
       <p className="muted">{new Date(meeting.startedAt).toLocaleString()} · {timestamp(meeting.duration)}</p></div></div>
     <p role="status">Recording {meeting.recordingStatus} · Notes {meeting.notesStatus}</p>
+    <ProcessingProgress detail={detail} />
+    {(meeting.notesStatus==='processing'||detail.refinement?.status==='running')&&<button disabled={busy} onClick={()=>{
+      void window.vinxaPhase5.request({type:'workspace',request:{action:'cancel-notes',id:meeting.id}}).then(result=>setCopyMessage(result.message)).catch(()=>setCopyMessage('Could not cancel processing. Retry after the current operation settles.'))
+    }}>Cancel processing</button>}
+    {meeting.recordingStatus==='completed'&&(meeting.microphoneAudioPath||meeting.systemAudioPath)&&<button disabled={locked} onClick={()=>{
+      void window.vinxaPhase5.request({type:'workspace',request:{action:'delete-audio',id:meeting.id}}).then(result=>setCopyMessage(result.message)).catch(()=>setCopyMessage('Audio was not fully removed. Check active processing and file permissions, then retry.'))
+    }}>Delete audio only</button>}
     {meeting.error && <p role="alert" className="error">{meeting.error}</p>}
     {meeting.notesMessage && <p className="notice">{meeting.notesMessage}</p>}
     {!detail.refinement && <div className="notice" role="status">
       <p>Transcript refinement was not enabled for this recording. The text shown is the saved live transcript.</p>
       {meeting.recordingStatus === 'completed' && !detail.insights && <>
-        <p>Refine the saved audio with small using the current speech language and hotwords. Ollama is needed for notes, not refinement.</p>
+        <p>Refine the saved audio with small using the current speech language and hotwords. Notes use the separately configured AI Provider; refinement runs locally.</p>
         <button disabled={busy} onClick={() => void command({ type: 'refinement', action: 'start', id: meeting.id })}>Refine saved audio with small</button>
       </>}
     </div>}

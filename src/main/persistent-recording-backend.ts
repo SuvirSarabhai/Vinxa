@@ -9,7 +9,8 @@ type Spool = AudioSpooler & { paths: { microphoneAudioPath: string | null; syste
 interface PersistedSession { id: string; spool?: Spool; events: BackendEvents; failure?: string; endedAt?: number }
 export function withMeetingPersistence(backend: RecordingBackend, store: MeetingStore, notes: Pick<MeetingNotesService, 'generate'>,
   changed: () => void, makeSpool: (directory: string, id: string, config: RecordingConfig) => Promise<Spool> = MeetingAudioSpool.create,
-  onCreated?: (id: string) => void): RecordingBackend {
+  onCreated?: (id: string) => void,
+  onLocalFallback?: (id: string, config: { language: 'en' | 'hi' | 'en-hi' | null; hotwords: string }) => void): RecordingBackend {
   if (backend.mode === 'demo') return backend
   let current: PersistedSession | undefined
   let stopping: Promise<void> | undefined
@@ -65,6 +66,7 @@ export function withMeetingPersistence(backend: RecordingBackend, store: Meeting
         store.audio(id, session.spool.paths)
         await backend.start(config, id, {
           ...events,
+          localFallback(config) { onLocalFallback?.(id, config); events.localFallback?.(config) },
           failure,
           async audioFrame(source, pcm, metadata) {
             try { await session.spool!.append(source, pcm, metadata) }

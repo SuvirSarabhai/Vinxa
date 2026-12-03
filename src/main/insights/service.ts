@@ -11,12 +11,14 @@ import { groundClaims } from './grounding'
 import { discussionNotes } from '../../shared/notes-format'
 import type { IntelligenceSection } from '../../shared/intelligence'
 import { createHash } from 'node:crypto'
+import type { ProcessingProgress } from '../../shared/processing-progress'
 
 export interface NotesCheckpoint { get(key: string): unknown; put(key: string, value: CitedNotes): void }
 type TopicNote=NonNullable<CitedNotes['notes']>[number]
 
 export async function generateNotes(provider: NotesProvider, transcript: TranscriptSegment[], chunkCharacters: number, signal?: AbortSignal, language: 'en'|'hi'|'original' = 'en',
-  speakerNames:{mic:string;system:string;[id:string]:string}={mic:'You',system:'Remote'},section:IntelligenceSection|'all'='all', checkpoint?: NotesCheckpoint): Promise<NotesGenerationResult> {
+  speakerNames:{mic:string;system:string;[id:string]:string}={mic:'You',system:'Remote'},section:IntelligenceSection|'all'='all', checkpoint?: NotesCheckpoint,
+  progress?: (value: ProcessingProgress) => void): Promise<NotesGenerationResult> {
   const metrics: NotesGenerationResult['metrics'] = []
   try {
     signal?.throwIfAborted()
@@ -25,6 +27,7 @@ export async function generateNotes(provider: NotesProvider, transcript: Transcr
     const chunks = transcriptChunks(Array.from(segments, ([id, segment]) => ({ ...segment, id })), chunkCharacters, speakerNames)
     if (!chunks.length) return { status: 'completed', insights: { summary: '', decisions: [], actionItems: [] },
       message: 'The transcript is empty.', metrics }
+    progress?.({stage:'provider',completed:0,total:null,message:'Checking the selected AI provider…'})
     const availability = await provider.available(signal)
     signal?.throwIfAborted()
     if (!availability.available) return { status: 'pending', message: availability.message ?? 'Notes provider unavailable.', metrics }
@@ -132,14 +135,17 @@ export async function generateNotes(provider: NotesProvider, transcript: Transcr
     }
     let notes: CitedNotes[] = []
     for (const [index, chunk] of chunks.entries()) {
+      progress?.({stage:'chunks',completed:index,total:chunks.length,message:`Analyzing transcript: ${index}/${chunks.length} chunks complete.`})
       const allowed = new Set<string>(chunk.split('\n').map(line => JSON.parse(line).id))
       notes.push(await validated(section==='all' ? transcriptPrompt(chunk, language) : sectionPrompt(section,chunk,false,language), 'chunk-' + (index + 1), allowed))
+      progress?.({stage:'chunks',completed:index+1,total:chunks.length,message:`Analyzing transcript: ${index+1}/${chunks.length} chunks complete.`})
     }
     // Pairwise consolidation bounds each request and retains odd final groups.
     let level = 0
     while (notes.length > 1) {
       const next: CitedNotes[] = []
       for (let index = 0; index < notes.length; index += 2) {
+        progress?.({stage:'consolidating',completed:index,total:notes.length,message:`Combining notes: round ${level+1}, ${index}/${notes.length} results processed.`})
         if (!notes[index + 1]) next.push(notes[index])
         else {
           const pair = notes.slice(index, index + 2)

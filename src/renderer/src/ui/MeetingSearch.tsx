@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { SearchResult } from '../../../shared/phase4'
 import { timestamp } from './session'
+import { LoadingIndicator } from './Loading'
 export function HighlightedSnippet({text}:{text:string}) {
  return <>{text.split(/(\x01[^\x02]*\x02)/g).map((part,i)=>part.startsWith('\x01') ?
    <mark key={i}>{part.slice(1,-1)}</mark> : part)}</>
@@ -21,7 +22,7 @@ export function MeetingSearch({open}:{open:(result:SearchResult)=>void}) {
  },[query])
  return <section className="panel meeting-search">
  <label>Search saved meetings<input type="search" aria-label="Search saved meetings" value={query} maxLength={500} onChange={e=>setQuery(e.target.value)} placeholder="Words or prefixes from transcripts and notes" /></label>
- {loading&&<p role="status">Searching…</p>}
+ {loading&&<LoadingIndicator label="Searching…" />}
  {error&&<p role="alert">{error}</p>}
  {query.trim()&&!loading&&!error&&!results.length&&<p>No matching passages.</p>}
  <ul className="search-results">{results.map(result=><li key={result.meetingId+result.category+result.targetId}>

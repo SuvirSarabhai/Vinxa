@@ -3,7 +3,8 @@ import type { FormEvent } from 'react'
 import type { Phase5Request, Phase5Result } from '../../shared/phase5'
 import { timestamp } from './ui/session'
 import { AskVinxa } from './ui/AskVinxa'
-import { SpeechSettings } from './ui/SpeechSettings'
+import { useModuleLoading } from './ui/Loading'
+import { SalesforceSettings } from './ui/SalesforceSettings'
 
 /** Shared tools content, embedded in the main workspace sidebar navigation. */
 export function Phase5Tools({ embedded = false, demo = false }: { embedded?: boolean; demo?: boolean }) {
@@ -13,6 +14,7 @@ export function Phase5Tools({ embedded = false, demo = false }: { embedded?: boo
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
+  useModuleLoading(!demo && !overview && !error, 'Loading meeting tools…')
   const [endpoint, setEndpoint] = useState('http://127.0.0.1:4319/vinxa/decisions')
   const [recordId, setRecordId] = useState('demo-client')
   async function refresh() {
@@ -36,6 +38,16 @@ export function Phase5Tools({ embedded = false, demo = false }: { embedded?: boo
   }
   useEffect(() => { if (!demo) void refresh().catch(e => setError(String(e))) }, [demo])
   useEffect(() => { if (id) void run({ type: 'detail', id }); else setDetail(null) }, [id])
+  useEffect(()=>{
+    if(demo||!id)return
+    let active=true,pending=false
+    const off=window.vinxaMeetings.onChange(()=>{
+      if(pending)return
+      pending=true
+      void window.vinxaPhase5.request({type:'detail',id}).then(value=>{if(active)setDetail(value)}).catch(()=>undefined).finally(()=>{pending=false})
+    })
+    return()=>{active=false;off()}
+  },[id,demo])
   function submit(event: FormEvent, input: Phase5Request) { event.preventDefault(); void run(input) }
   if (demo) return <section className="panel empty-state"><h2>Tools need a local recording</h2>
     <p>Demo mode uses written sample text. Run Vinxa with the local backend to use saved bookmarks, Ask Vinxa and integrations.</p></section>
@@ -45,7 +57,7 @@ export function Phase5Tools({ embedded = false, demo = false }: { embedded?: boo
       <p className="muted">Bookmarks, transcript evidence, and optional meeting features.</p></div></div>}
     {error && <p className="error message" role="alert">{error}</p>}
     <p role="status">{busy ? 'Working…' : message}</p>
-    <SpeechSettings />
+    <p className="muted">Use Transcription and AI Provider in the sidebar to configure processing.</p>
     <fieldset disabled={busy}>
       <legend>Saved session tools</legend>
       <label>Meeting <select value={id} onChange={e => setId(e.target.value)}><option value="">Choose a meeting</option>
@@ -58,6 +70,7 @@ export function Phase5Tools({ embedded = false, demo = false }: { embedded?: boo
         <ul>{detail?.bookmarks?.map(b => <li key={b.id}>
           <button onClick={() => void run({ type: 'open-passage', id: b.meetingId, atMs: b.atMs })}>{timestamp(b.atMs)} · {b.note}</button>{' '}
           <button aria-label={'Remove bookmark at ' + timestamp(b.atMs)} onClick={() => void run({ type: 'remove-bookmark', id: b.id })}>Remove</button>
+          <p>{b.status==='pending'?'Waiting for transcription of this moment…':b.preview??'No speech at this exact moment.'}</p>
         </li>)}</ul>
       </section>
       <section className="panel"><h2>Mock CRM</h2><p>Local demo only. Review the generated notes before sending. Audio and transcript are excluded.</p>
@@ -73,10 +86,11 @@ export function Phase5Tools({ embedded = false, demo = false }: { embedded?: boo
         <p>Runs locally on saved system audio using optional Sherpa ONNX models. Labels are estimates, not identities. Mixed passages retain Remote.</p>
         <button disabled={!id} onClick={() => void run({ type: 'cluster', id })}>Cluster selected meeting</button>
       </section>
+      <SalesforceSettings meetingId={id}/>
       <AskVinxa meetings={overview?.meetings ?? []}/>
       <section className="panel"><h2>Meeting detection</h2>
-        <label className="check"><input type="checkbox" checked={overview?.detecting ?? false} onChange={e => void run({ type: 'detect', enabled: e.target.checked })} />Offer recording when a Zoom/Teams call window appears</label>
-        <p>Window-title hints can miss calls or give false positives. Meet/browser calls remain manual. Consent is always required.</p>
+        <label className="check"><input type="checkbox" checked={overview?.detecting ?? false} onChange={e => void run({ type: 'detect', enabled: e.target.checked })} />Offer recording when a meeting is detected</label>
+        <p>Zoom/Teams use call-window hints. Chrome, Edge and Firefox meeting tabs require accessible Leave and microphone controls. Inaccessible, localized or background browser calls may be missed. Manual Start remains available; consent is always required.</p>
       </section>
       <section className="panel"><h2>Encrypted local storage</h2><p>{overview?.encryption ?? 'Checking Windows EFS…'}</p>
         <p>EFS requires a supported Windows edition and NTFS volume. Back up your encryption certificate with cipher /x. Exports are outside the profile’s protection.</p>

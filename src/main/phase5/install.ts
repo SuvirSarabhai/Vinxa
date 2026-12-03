@@ -19,20 +19,25 @@ import { NotesSettingsStore } from '../insights/settings'
 import { OllamaNotesProvider } from '../insights/ollama'
 import { OpenAINotesProvider } from '../insights/openai'
 import { answerMeetings } from '../insights/ask'
+import { SalesforceConnector } from './salesforce'
+import { enterAPIKey } from '../insights/key-dialog'
+import type { WorkspaceRequest } from '../../shared/workspace'
 
 export function installPhase5(options: {
   store: MeetingStore; controller: SessionController; library: BrowserWindow;
   openLibrary(): void; requestStart(): void; changed(): void;
   exclusive<T>(id: string, operation: () => Promise<T>, allowNotes?: boolean): Promise<T>
   runBackground<T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T>
+  workspace?(request:WorkspaceRequest):Promise<Phase5Result>
 }) {
   const { store, controller } = options
   let disposed = false
   const pending = new Set<Promise<unknown>>()
   const lifetime = new AbortController()
+  const salesforce=new SalesforceConnector(store,safeStorage)
   const detector = new MeetingDetector(() => {
     if (!Notification.isSupported()) return
-    const offer = new Notification({ title: 'Possible meeting detected', body: 'A Zoom or Teams window looks like a call. Click to open Vinxa’s consent flow. Recording has not started.' })
+    const offer = new Notification({ title: 'Possible meeting detected', body: 'A meeting window or browser in-call controls were detected. Click to open Vinxa’s consent flow. Recording has not started.' })
     offer.on('click', () => { if (!disposed) options.requestStart() })
     offer.show()
   }, () => !controller.snapshot().busy && ['idle','completed','error'].includes(controller.getState()))
@@ -47,6 +52,25 @@ export function installPhase5(options: {
   async function request(input: unknown): Promise<Phase5Result> {
     const command = phase5RequestSchema.parse(input)
     switch (command.type) {
+      case 'onboarding-status':return {message:'Onboarding availability loaded.',onboardingSuggested:!process.env.VINXA_SMOKE_USER_DATA&&store.setting('onboarding-complete')!=='true'&&store.setting('first-run-complete')!=='true'}
+      case 'salesforce-status':return {message:'Salesforce connection status loaded. Stored verification is not a guarantee that a token is still valid.',salesforce:salesforce.view()}
+      case 'salesforce-disconnect':salesforce.disconnect();return {message:'Salesforce token removed.',salesforce:salesforce.view()}
+      case 'salesforce-configure':{
+        if(controller.snapshot().busy||['recording','paused','stopping'].includes(controller.getState()))throw new Error('Finish recording before connecting Salesforce.')
+        const token=await enterAPIKey(lifetime.signal)
+        if(!token)return {message:'Salesforce connection cancelled.'}
+        return {message:'Salesforce field mapping verified and token stored securely. No meeting content was sent.',salesforce:await salesforce.configure(command.value,token)}
+      }
+      case 'salesforce-send':return options.exclusive(command.id,async()=>{
+        const destination=salesforce.view().config
+        if(!destination)throw new Error('Configure Salesforce before sending.')
+        const confirmation=await dialog.showMessageBox(options.library,{type:'question',message:'Send reviewed decisions and actions to Salesforce?',detail:`Destination: ${destination.origin}; object: ${destination.objectName}; parent lookup: ${destination.parentField}; parent record: ${command.recordId}. Only reviewed decisions/actions and the meeting title are sent. Audio and transcript are excluded. Repeated sends update the same external-ID record.`,buttons:['Cancel','Send to Salesforce'],defaultId:0,cancelId:0})
+        if(confirmation.response!==1)return {message:'Salesforce delivery cancelled.'}
+        await salesforce.send(command.id,command.recordId,destination);options.changed();return {message:'Salesforce upsert acknowledged. Decisions/actions attached through the configured parent lookup.'}
+      })
+      case 'workspace':
+        if(!options.workspace)throw new Error('Workspace management is unavailable in this profile.')
+        return options.workspace(command.request)
       case 'overview': return { message: 'Meeting tools are available from the workspace sidebar.',
         meetings: store.list().meetings.map(({ id, title }) => ({ id, title })), detecting: store.setting('meeting-detection') === 'true',
         encryption: await encryptionStatus(store.userData), speech: speechTuning(store.userData),
@@ -61,8 +85,8 @@ export function installPhase5(options: {
       case 'open-passage': {
         const detail = store.get(command.id)
         const ordered = detail.transcript
-        const segment = command.segmentId ? ordered.find(s => s.id === command.segmentId && s.startMs === command.atMs) : ordered.find(s => s.startMs <= command.atMs && s.endMs >= command.atMs) ?? ordered.find(s => s.startMs >= command.atMs) ?? ordered.at(-1)
-        if (!segment) throw new Error('This meeting has no finalized transcript passage yet. Retry after transcription finishes.')
+        const segment = command.segmentId ? ordered.find(s => s.id === command.segmentId && s.startMs === command.atMs) : ordered.find(s => s.startMs <= command.atMs && s.endMs >= command.atMs)
+        if (!segment) return {message:`Bookmark retained at ${Math.floor(command.atMs/1000)}s. No finalized speech covers this exact moment; no nearby transcript was substituted.`}
         options.openLibrary()
         options.library.webContents.send('phase5:passage', { meetingId: command.id, segmentId: segment.id, atMs: segment.startMs,
           category: 'Transcript', targetId: segment.id, title: detail.meeting.title, text: segment.text, snippet: segment.text,
@@ -82,7 +106,7 @@ export function installPhase5(options: {
       case 'detect':
         store.setSetting('meeting-detection', String(command.enabled))
         if (command.enabled) detector.start(); else detector.stop()
-        return { message: command.enabled ? 'Call-window hints enabled. Browser meetings remain manual; detection never bypasses consent.' : 'Meeting detection disabled.', detecting: command.enabled }
+        return { message: command.enabled ? 'Native call-window and accessible browser in-call hints enabled. Detection can miss calls and never bypasses consent.' : 'Meeting detection disabled.', detecting: command.enabled }
       case 'encryption': {
         if (controller.snapshot().busy || ['recording','paused','stopping','processing'].includes(controller.getState())) throw new Error('Finish recording before requesting encryption.')
         const result = await dialog.showMessageBox(options.library, { type: 'warning', title: 'Enable Windows EFS?',
@@ -111,6 +135,8 @@ export function installPhase5(options: {
         if (result.response === 1) await shell.openExternal(url.href)
         return {message: result.response === 1 ? 'Opened link in your browser.' : 'Link opening cancelled.'}
       }
+      case 'deepgram-key-page':
+        await shell.openExternal('https://console.deepgram.com/'); return {message:'Opened Deepgram. Create an API key in your project, then return to Transcription settings.'}
       case 'speech-connection': {
         if (controller.snapshot().busy || !['idle','completed','error','interrupted'].includes(controller.getState())) throw new Error('Finish or cancel the current recording before changing speech mode.')
         const speechConnection = new SpeechConnection(store.userData).save(command.value, controller.snapshot().mode === 'online' ? 'online' : 'offline')

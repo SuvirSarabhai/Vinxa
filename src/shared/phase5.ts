@@ -1,8 +1,11 @@
 import { speechConnectionUpdateSchema, speechConnectionViewSchema } from './speech-mode'
 import { z } from 'zod'
+import { workspaceRequestSchema, workspaceViewSchema } from './workspace'
+import { salesforceConfigSchema, salesforceViewSchema, salesforceRecordId } from './salesforce'
 
 export const phase5Channel = 'phase5:request'
-export const bookmarkSchema = z.object({ id: z.string().uuid(), meetingId: z.string().uuid(), atMs: z.number().int().nonnegative(), note: z.string().max(240) })
+export const bookmarkSchema = z.object({ id: z.string().uuid(), meetingId: z.string().uuid(), atMs: z.number().int().nonnegative(), note: z.string().max(240),
+  status:z.enum(['pending','attached','empty']).optional(),segmentId:z.string().nullable().optional(),preview:z.string().nullable().optional() })
 export const speechTuningSchema = z.object({
   twoStage: z.boolean().default(true),
   language: z.enum(['hinglish', 'auto', 'en', 'hi']), model: z.enum(['tiny.en', 'base.en', 'base', 'small']),
@@ -11,6 +14,13 @@ export const speechTuningSchema = z.object({
 }).strict().refine(v => v.vadRelease <= v.vadThreshold, 'VAD release must not exceed onset')
 export const phase5RequestSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('overview') }).strict(),
+  z.object({type:z.literal('onboarding-status')}).strict(),
+  z.object({type:z.literal('workspace'),request:workspaceRequestSchema}).strict(),
+  z.object({type:z.literal('salesforce-status')}).strict(),
+  z.object({type:z.literal('salesforce-configure'),value:salesforceConfigSchema}).strict(),
+  z.object({type:z.literal('salesforce-disconnect')}).strict(),
+  z.object({type:z.literal('salesforce-send'),id:z.string().uuid(),recordId:salesforceRecordId}).strict(),
+  z.object({ type: z.literal('deepgram-key-page') }).strict(),
   z.object({ type: z.literal('speech-connection'), value: speechConnectionUpdateSchema }).strict(),
   z.object({ type: z.literal('detail'), id: z.string().uuid() }).strict(),
   z.object({ type: z.literal('bookmark') }).strict(),
@@ -28,6 +38,9 @@ export type Phase5Request = z.infer<typeof phase5RequestSchema>
 export type Bookmark = z.infer<typeof bookmarkSchema>
 export const passageSchema = z.object({ meetingId: z.string().uuid(), title: z.string(), segmentId: z.string(), speaker: z.string(), atMs: z.number(), text: z.string() })
 export const phase5ResultSchema = z.object({
+  workspace:workspaceViewSchema.optional(),
+  salesforce:salesforceViewSchema.optional(),
+  onboardingSuggested:z.boolean().optional(),
   answer: z.object({ status: z.enum(['answered', 'not-found', 'evidence']), markdown: z.string(), citations: z.array(passageSchema) }).strict().optional(),
   message: z.string(), meetings: z.array(z.object({ id: z.string(), title: z.string() })).optional(),
   bookmarks: z.array(bookmarkSchema).optional(), passages: z.array(passageSchema).optional(),

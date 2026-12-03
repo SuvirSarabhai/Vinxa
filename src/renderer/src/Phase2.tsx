@@ -1,3 +1,8 @@
+import { SpeechSettings } from './ui/SpeechSettings'
+import { AISettings } from './ui/AISettings'
+import { LoadingSpinner, useModuleLoading } from './ui/Loading'
+import { Help } from './ui/Help'
+import { FailureNotice } from './ui/FailureNotice'
 import { useEffect, useState } from 'react'
 import type { SearchResult } from '../../shared/phase4'
 import type { Phase2Snapshot } from '../../shared/phase2'
@@ -92,7 +97,7 @@ function Overlay({
           <div className="overlay-session-bar">
             <SessionControls snapshot={snapshot} command={command} busy={busy} compact />
             <span className="muted">
-              {snapshot.mode === 'demo' ? 'Written sample · no audio captured' : snapshot.mode === 'online' ? 'Live Deepgram transcript' : 'Live local transcript'}
+              {snapshot.mode === 'demo' ? 'Written sample · no audio captured' : snapshot.engine.provider === 'local' && snapshot.mode === 'online' ? 'Local Base fallback transcript' : snapshot.mode === 'online' ? 'Live Deepgram transcript' : 'Live local transcript'}
             </span>
           </div>
           {error && (
@@ -165,7 +170,7 @@ function Dashboard({
             <p className="muted">
               {snapshot.mode === 'demo'
                 ? 'Written sample · no audio is captured'
-                : 'On-device speech recognition · no cloud processing'}
+                : snapshot.engine.provider === 'local' && snapshot.mode === 'online' ? 'Local Base fallback · cloud connection unavailable' : snapshot.mode === 'online' ? 'Cloud speech recognition · Deepgram' : 'On-device speech recognition · no cloud processing'}
             </p>
           </div>
           <span className="entry-count">{snapshot.segments.length} entries</span>
@@ -174,7 +179,7 @@ function Dashboard({
         <footer className="transcript-footer">
           <span>
             <Icon name="shield" />
-            {snapshot.mode === 'demo' ? 'Sample transcript' : 'Processed on this device'}
+            {snapshot.mode === 'demo' ? 'Sample transcript' : snapshot.mode === 'online' && snapshot.engine.provider !== 'local' ? 'Processed by Deepgram' : 'Processed on this device'}
           </span>
           <CopyLines snapshot={snapshot} command={command} />
         </footer>
@@ -185,8 +190,19 @@ function Dashboard({
 
 export function Phase2App() {
   const { snapshot, command, busy, error } = useSession()
-  const [view, setView] = useState<'dashboard' | 'library' | 'tools' | 'settings'>('dashboard')
+  useModuleLoading(!snapshot && !error, 'Preparing your workspace…')
+  const [view, setView] = useState<'dashboard' | 'library' | 'transcription' | 'ai' | 'tools' | 'settings' | 'help'>('dashboard')
   const [passage, setPassage] = useState<SearchResult | null>(null)
+  useEffect(()=>{
+    const navigate=(event:Event)=>{const target=(event as CustomEvent).detail;if(['dashboard','library','transcription','ai','tools','settings','help'].includes(target))setView(target)}
+    window.addEventListener('vinxa:navigate',navigate);return()=>window.removeEventListener('vinxa:navigate',navigate)
+  },[])
+  useEffect(()=>{
+    if(!snapshot||snapshot.mode==='demo'||window.location.hash)return
+    let active=true
+    void window.vinxaPhase5.request({type:'onboarding-status'}).then(result=>{if(active&&result.onboardingSuggested)setView(current=>current==='dashboard'?'help':current)}).catch(()=>undefined)
+    return()=>{active=false}
+  },[snapshot?.mode])
   useEffect(() => {
     const offPassage = window.vinxaPhase5.onPassage(target => { setPassage(target); setView('library') })
     const offTools = window.vinxaPhase5.onOpenTools(() => setView('tools'))
@@ -200,7 +216,7 @@ export function Phase2App() {
           <Icon name="wave" />
         </span>
         <h1>Vinxa</h1>
-        <p role="status">{error || 'Preparing your workspace…'}</p>
+        {error && <p role="alert">{error}</p>}
       </main>
     )
   if (route === 'setup')
@@ -222,8 +238,11 @@ export function Phase2App() {
           {([
             { name: 'dashboard', label: 'Home', icon: 'dashboard' },
             { name: 'library', label: 'Library', icon: 'library' },
+            { name: 'transcription', label: 'Transcription', icon: 'transcript' },
+            { name: 'ai', label: 'AI Provider', icon: 'settings' },
             { name: 'tools', label: 'Tools', icon: 'tools' },
-            { name: 'settings', label: 'Settings', icon: 'settings' }
+            { name: 'settings', label: 'Settings', icon: 'settings' },
+            { name: 'help', label: 'Help', icon: 'info' }
           ] as const).map(({ name, label, icon }) => (
             <button
               key={name}
@@ -239,11 +258,7 @@ export function Phase2App() {
         <div className="sidebar-footer">
           <span className={`engine-indicator ${snapshot.engine.ready ? 'engine-ready' : ''}`} role="status">
             <span className="status-dot" />
-            {snapshot.engine.ready
-              ? snapshot.mode === 'demo'
-                ? 'Demo ready'
-                : 'Local engine ready'
-              : 'Preparing local speech…'}
+            {!snapshot.engine.ready && snapshot.engine.phase !== 'error' && <LoadingSpinner />}{snapshot.engine.ready ? snapshot.mode === 'demo' ? 'Demo ready' : snapshot.engine.provider === 'local' ? 'Local engine ready' : snapshot.mode === 'online' ? 'Online mode ready' : 'Local engine ready' : snapshot.engine.phase === 'error' ? 'Speech unavailable' : snapshot.engine.phase === 'connecting' ? 'Connecting to Deepgram…' : 'Warming local speech…'}
           </span>
           <p className="sidebar-help">{snapshot.mode === 'demo' ? 'Sample text only' : 'Your local meeting workspace'}</p>
         </div>
@@ -255,6 +270,9 @@ export function Phase2App() {
             <h1>
               {view === 'dashboard'
                 ? 'Your meetings, remembered.'
+                : view === 'transcription' ? 'Transcription mode'
+                : view === 'ai' ? 'AI provider and notes'
+                : view === 'help' ? 'Help and onboarding'
                 : view === 'settings'
                   ? 'Settings'
                   : view === 'tools'
@@ -264,35 +282,41 @@ export function Phase2App() {
             <p className="muted">
               {view === 'dashboard'
                 ? 'Stay in the conversation. Keep the words that matter.'
+                : view === 'transcription' ? 'Choose online Deepgram or a local speech model.'
+                : view === 'ai' ? 'Choose how summaries, notes, decisions and actions are generated.'
+                : view === 'help' ? 'Set up Vinxa, find answers and troubleshoot your meetings.'
                 : view === 'settings'
                   ? 'Make Vinxa work the way you do.'
                   : view === 'tools'
-                    ? 'Bookmarks, Ask Vinxa, integrations, and speech configuration.'
+                    ? 'Bookmarks, Ask Vinxa, and integrations.'
                   : 'A home for your meeting memory.'}
             </p>
           </div>
           {view === 'dashboard' && (
             <span className="privacy-tag">
               <Icon name="shield" />
-              {snapshot.mode === 'demo' ? 'No audio captured' : 'On-device transcription'}
+              {snapshot.mode === 'demo' ? 'No audio captured' : snapshot.mode === 'online' && snapshot.engine.provider !== 'local' ? 'Cloud transcription' : 'On-device transcription'}
             </span>
           )}
         </div>
         {error && (
-          <p className="error message" role="alert">
-            <Icon name="info" />
-            {error}
-          </p>
+          <FailureNotice message={error}/>
         )}
         {view === 'dashboard' && (
           <div className="engine-message">
-            <span className="status-dot" />
+            {snapshot.engine.ready || snapshot.engine.phase === 'error' ? <span className="status-dot" /> : <LoadingSpinner />}
             <span role="status">{snapshot.engine.message}</span>
             <span className="session-notice">{snapshot.notice}</span>
           </div>
         )}
         {view === 'dashboard' ? (
           <Dashboard snapshot={snapshot} command={command} busy={busy} />
+        ) : view === 'transcription' ? (
+          snapshot.mode === 'demo' ? <p className="notice">Transcription settings are available in a real recording profile.</p> : <SpeechSettings />
+        ) : view === 'ai' ? (
+          <AISettings demo={snapshot.mode === 'demo'} />
+        ) : view === 'help' ? (
+          <Help onNavigate={setView} snapshot={snapshot} />
         ) : view === 'settings' ? (
           <Settings snapshot={snapshot} command={command} busy={busy} />
         ) : view === 'tools' ? (

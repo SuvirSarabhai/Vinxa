@@ -229,6 +229,12 @@ export const migrations = [{
       PRIMARY KEY(meetingId, stage)
     );
   `
+}, {
+  version: 10,
+  sql: `CREATE TABLE IF NOT EXISTS meeting_progress (
+    meetingId TEXT PRIMARY KEY REFERENCES meetings(id) ON DELETE CASCADE,
+    stage TEXT NOT NULL, completed INTEGER NOT NULL, total INTEGER, message TEXT NOT NULL
+  );`
 }]
 
 export function migrate(db: Database.Database): void {

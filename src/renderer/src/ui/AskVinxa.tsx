@@ -1,3 +1,4 @@
+import { LoadingIndicator } from './Loading'
 import { useRef, useState } from 'react'
 import type { Phase5Result } from '../../../shared/phase5'
 import { SafeMarkdown } from './SafeMarkdown'
@@ -30,7 +31,7 @@ export function AskVinxa({meetings}: {meetings:{id:string;title:string}[]}) {
     try {await window.vinxaPhase5.request({type:'open-passage', id:meetingId, segmentId, atMs})}
     catch (e) {setError(e instanceof Error ? e.message : 'Evidence could not be opened.')}
   }
-  return <section className="panel" aria-label="Ask Vinxa"><h2>Ask Vinxa</h2>
+  return <section className="panel" aria-label="Ask Vinxa"><h2>Ask Vinxa</h2>{busy && <LoadingIndicator label="Finding an answer in your meetings…" />}
     <p>Answers use saved transcript evidence and your notes provider. The last three turns help with follow-ups. OpenAI is used only when enabled in Settings.</p>
     <label>Search in <select aria-label="Ask meeting scope" value={scope} disabled={busy} onChange={e => {setScope(e.target.value); setTurns([]); setError(''); setNotice('')}}>
       <option value="">All saved meetings</option>{meetings.map(m => <option key={m.id} value={m.id}>{m.title}</option>)}</select></label>
@@ -42,7 +43,6 @@ export function AskVinxa({meetings}: {meetings:{id:string;title:string}[]}) {
         <button type="button" onClick={() => void openCitation(p.meetingId, p.segmentId, p.atMs)}>{p.title} · {p.speaker} · {timestamp(p.atMs)}</button><p>{p.text}</p>
       </div></article>)}
     </article>)}</div>
-    {busy && <p role="status"><span className="ask-progress"/>Finding evidence and generating a validated answer…</p>}
     <form onSubmit={e => {e.preventDefault(); void ask()}}><label>Question<input aria-label="Ask question" required maxLength={500} disabled={busy} value={question} onChange={e => setQuestion(e.target.value)}/></label>
       <button disabled={busy || !question.trim()}>Ask Vinxa</button>
       <button type="button" disabled={busy || !turns.length} onClick={() => {setTurns([]); setError(''); setNotice('')}}>Clear conversation</button>

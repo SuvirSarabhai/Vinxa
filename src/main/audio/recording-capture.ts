@@ -14,6 +14,7 @@ import { MeetingProcessCapture } from './meeting-process-capture'
 import { publishMeetingAudio } from './meeting-audio-state'
 import type { MeetingTarget } from '../../shared/meeting-audio'
 import { vinxaMicrophone } from './microphone-state'
+import { AudioQuality } from './quality'
 import type { MicrophoneState } from '../../shared/microphone'
 
 function deferred() {
@@ -40,6 +41,7 @@ interface Run {
   meeting?: MeetingProcessCapture; nativeSystem?: boolean; nativePadding?: number
   fallbackReady?: ReturnType<typeof deferred>
   outputRecovering?: boolean
+  watchdog?:ReturnType<typeof setInterval>;nativeActive?:boolean
   micOff?: () => void; micCheckOff?: () => void
   micAcks?: Map<string, ReturnType<typeof deferred>>; micCheck?: (available: boolean) => void
 }
@@ -52,13 +54,22 @@ export class RecordingCapture {
   private selectedMeeting?: MeetingTarget
   private gain = 0.75
   private padding: Partial<Record<AudioSourceName, number>> = {}
+  private quality=new AudioQuality()
+  private received=new Map<AudioSourceName,number>()
 
   constructor(
-    private readonly frame: (source: AudioSourceName, pcm: Uint8Array, metadata: AudioFrameMetadata) => void | Promise<void>,
+    private readonly deliverFrame: (source: AudioSourceName, pcm: Uint8Array, metadata: AudioFrameMetadata) => void | Promise<void>,
     private readonly level: (source: AudioSourceName, value: number) => void,
     private readonly failure: (message: string) => void,
     private readonly recovery?: {notice:(message:string)=>void;sourceLost:(source:AudioSourceName,padding:number)=>Promise<void>}
   ) {}
+  private frame(source:AudioSourceName,pcm:Uint8Array,metadata:AudioFrameMetadata):void|Promise<void>{
+    speechDiagnostics.record('capture_acquired',source,pcm.byteLength/2)
+    this.received.set(source,performance.now())
+    const notice=this.quality.inspect(source,pcm,source==='mic'?this.gain:1)
+    if(notice)this.recovery?.notice(notice)
+    return this.deliverFrame(source,pcm,metadata)
+  }
 
   get finalPadding(): Partial<Record<AudioSourceName, number>> { return { ...this.padding } }
   selectMicrophone(deviceId:string):void{
@@ -82,6 +93,7 @@ export class RecordingCapture {
   }
 
   private async open(): Promise<void> {
+    this.quality.reset();this.received.clear()
     const generation = this.generation
     const config = this.config!
     let target: MeetingTarget | undefined
@@ -164,6 +176,7 @@ export class RecordingCapture {
         if (run.stopping || source.finished) return
         if(source.name==='mic'&&this.config&&typeof deviceId==='string'&&deviceId.length>0&&deviceId.length<=512)this.config={...this.config,microphoneDeviceId:deviceId}
         source.ready = true
+        this.received.set(source.name,performance.now())
         if (source.name === 'mic') {
           vinxaMicrophone.available(true)
           await vinxaMicrophone.synchronize()
@@ -299,7 +312,7 @@ export class RecordingCapture {
         run.meeting = new MeetingProcessCapture(target, this.epoch, {
           frame: (pcm, metadata) => this.frame('system', pcm, metadata),
           level: value => this.level('system', value),
-          status: publishMeetingAudio,
+          status: value=>{if(value.state==='capturing'&&!run.nativeActive)this.received.set('system',performance.now());run.nativeActive=value.state==='capturing';publishMeetingAudio(value)},
           failure: message => this.fail(run, message),
           selected: selected => { this.selectedMeeting = selected },
           fallback: async message => {
@@ -320,6 +333,21 @@ export class RecordingCapture {
           message: fallbackReason ? `${fallbackReason} Capturing ALL system audio, including other apps.` : 'Capturing: All system audio' })
       }
       await run.ready.promise
+      const started=performance.now()
+      run.watchdog=setInterval(()=>{
+        if(run.stopping||run.cleaned||run.error)return
+        const now=performance.now()
+        for(const source of run.sources){
+          if(!source.ready||source.finished||source.restarting)continue
+          if(source.name==='mic'){
+            const mic=vinxaMicrophone.snapshot()
+            if(mic.micMuted||mic.blocked||!mic.micCaptureAvailable)continue
+          }
+          if(now-(this.received.get(source.name)??started)>2500)this.failSource(run,source,`${source.name==='mic'?'Microphone':'System audio'} capture stopped delivering frames. Reconnect or Pause/Resume; no healthy capture is claimed.`)
+        }
+        if(run.nativeSystem&&run.nativeActive&&now-(this.received.get('system')??started)>2500)this.fail(run,'Meeting capture stopped delivering audio frames. Saved audio is retained; restart capture.')
+      },250)
+      run.watchdog.unref()
     } catch (error) {
       await this.cleanup(run)
       if (this.run === run) this.run = undefined
@@ -391,6 +419,7 @@ export class RecordingCapture {
   }
 
   private async applyMicPolicy(run: Run, state: MicrophoneState): Promise<void> {
+    this.received.set('mic',performance.now())
     const source = run.sources.find(item => item.name === 'mic')
     if (!source || !source.ready || source.finished || run.cleaned || source.window.isDestroyed()) return
     const key = `${state.epoch}:${state.blocked}`
@@ -432,6 +461,7 @@ export class RecordingCapture {
   }
 
   private async cleanup(run: Run): Promise<void> {
+    clearInterval(run.watchdog)
     if (run.cleaned) return
     run.cleaned = true
     run.micOff?.(); run.micCheckOff?.(); run.micCheck?.(false)
@@ -442,8 +472,8 @@ export class RecordingCapture {
     for (const source of run.sources) if (!source.window.isDestroyed()) source.window.destroy()
     for (const channel of [ipcChannels.captureClock, ipcChannels.captureReady, ipcChannels.captureFrame, ipcChannels.captureFinished,
       ipcChannels.captureMicState, ipcChannels.captureMicAck, ipcChannels.captureMicCheck]) ipcMain.removeHandler(channel)
-    run.partition.setPermissionCheckHandler(null)
-    run.partition.setPermissionRequestHandler(null)
+    run.partition.setPermissionCheckHandler(()=>false)
+    run.partition.setPermissionRequestHandler((_contents,_permission,callback)=>callback(false))
     run.partition.setDisplayMediaRequestHandler(null)
     await run.meeting?.stop()
     await run.monitor?.stop()

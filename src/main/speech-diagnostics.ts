@@ -11,14 +11,16 @@ export class SpeechDiagnostics {
   constructor(private readonly directory = process.env.VINXA_DIAGNOSTICS_DIR, private readonly limit = 50000) {}
 
   record(stage: string, source: AudioSourceName, samples = 0, values: Record<string, number> = {}): void {
-    if (!this.directory) return
+    if (!this.directory && !process.env.VINXA_SOAK_MINUTES) return
     if (!Object.values(values).every(Number.isFinite)) throw new Error('Invalid numeric diagnostics')
     const prefix = `${source}.${stage}`
     this.counts[`${prefix}.frames`] = (this.counts[`${prefix}.frames`] ?? 0) + 1
     this.counts[`${prefix}.samples`] = (this.counts[`${prefix}.samples`] ?? 0) + samples
+    if(!this.directory)return
     if (this.rows.length < this.limit) this.rows.push({ stage, source, samples, ...values, mainMonotonicMs: performance.now() })
     else this.omitted++
   }
+  counters():Record<string,number>{return {...this.counts}}
 
   async save(): Promise<void> {
     if (!this.directory) return

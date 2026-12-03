@@ -62,6 +62,7 @@ export class MeetingRefinement {
     if (job && ['running', 'completed'].includes(job.status)) throw new Error('Refinement is already running or completed.')
     if (!job) this.register(id, config)
     this.state(id, 'pending', 'Small refinement queued for the saved audio. Progress will appear here; Ollama is not required for transcription.')
+    this.store.processingProgress(id,{stage:'queued',completed:0,total:null,message:'Small refinement queued before notes.'})
     this.store.db.prepare('DELETE FROM notes_queue WHERE meetingId=?').run(id)
     this.store.notesStatus(id, 'pending', 'Waiting for small refinement before notes.')
   }
@@ -75,7 +76,8 @@ export class MeetingRefinement {
   async applyReviewed(id: string): Promise<void> {
     await this.ensure(id, new AbortController().signal, true)
     this.store.db.prepare('DELETE FROM notes_queue WHERE meetingId=?').run(id)
-    this.store.notesStatus(id, 'pending', 'Reviewed refinement saved. Notes are queued.')
+    this.store.notesStatus(id, 'pending', this.store.setting('notes-enabled')==='false'?'Reviewed refinement saved. Automatic notes are disabled.':'Reviewed refinement saved. Notes are queued.')
+    this.store.processingProgress(id,{stage:'queued',completed:0,total:null,message:'Reviewed transcript saved. Notes are queued.'})
     this.changed()
   }
   async ensure(id: string, signal: AbortSignal, reviewed = false): Promise<void> {
@@ -117,6 +119,7 @@ export class MeetingRefinement {
           progress.completed === 0 ? `Starting small on ${source}: 0/${progress.total} windows. Notes will follow.` :
             `Small refinement: ${source}, ${progress.completed}/${progress.total} windows. Notes will follow.`
         this.state(id, 'running', message)
+        this.store.processingProgress(id, { stage: 'refinement', completed: progress.completed, total: progress.total || null, message })
         this.store.notesStatus(id, 'processing', message)
       }, value => {
         signal.throwIfAborted()
@@ -152,6 +155,12 @@ export class MeetingRefinement {
         if (JSON.stringify(this.store.transcript(id)) !== fingerprint || this.store.get(id).insights) {
           throw new Error('The saved meeting changed during refinement. Its current transcript was retained.')
         }
+        // Preserve reviewed voice evidence by time before old segment IDs are replaced.
+        const manual=this.store.db.prepare("SELECT t.source,t.startMs,t.endMs,a.speakerId FROM transcript_segments t JOIN speaker_assignments a ON a.meetingId=t.meetingId AND a.segmentId=t.id WHERE t.meetingId=? AND a.status='manual'").all(id) as {source:string;startMs:number;endMs:number;speakerId:string}[]
+        for(const turn of manual){
+          if(!this.store.db.prepare("SELECT 1 FROM speaker_turns WHERE meetingId=? AND source=? AND startMs=? AND endMs=? AND speakerId=? AND status='manual'").get(id,turn.source,turn.startMs,turn.endMs,turn.speakerId))
+            this.store.db.prepare("INSERT INTO speaker_turns(meetingId,source,startMs,endMs,speakerId,confidence,status) VALUES (?,?,?,?,?,1,'manual')").run(id,turn.source,turn.startMs,turn.endMs,turn.speakerId)
+        }
         this.store.db.prepare('DELETE FROM transcript_segments WHERE meetingId=?').run(id)
         const insert = this.store.db.prepare(`INSERT INTO transcript_segments
           (id,meetingId,source,speakerId,text,startMs,endMs,isFinal) VALUES (@id,@meetingId,@source,@speakerId,@text,@startMs,@endMs,1)`)
@@ -167,12 +176,14 @@ export class MeetingRefinement {
       })()
     } catch (error) {
       if (signal.aborted) {
+        this.store.processingProgress(id,{stage:'paused',completed:0,total:null,message:'Refinement paused for recording; queued to resume afterward.'})
         this.state(id, 'pending', 'Refinement paused; it will restart after recording or on the next launch.')
         throw error
       }
       const message = 'Small refinement did not replace the live transcript. ' +
         (error instanceof Error && !(error instanceof z.ZodError) ? error.message : 'Invalid refinement output.') +
         ' Review the candidate if available, retry refinement, or choose Use live transcript to generate notes.'
+      this.store.processingProgress(id,{stage:'failed',completed:0,total:null,message:message.slice(0,1000)})
       this.state(id, 'failed', message)
       throw new RefinementError(message)
     }

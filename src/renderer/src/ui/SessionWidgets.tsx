@@ -1,5 +1,6 @@
 import type { Phase2Snapshot } from '../../../shared/phase2'
 import { Icon } from './Icon'
+import { LoadingSpinner } from './Loading'
 import type { CommandHandler } from './session'
 import { MicrophoneControl } from './MicrophoneControl'
 
@@ -9,6 +10,7 @@ export function StatusBadge({ snapshot }: { snapshot: Phase2Snapshot }) {
       (snapshot.state === 'recording' && snapshot.captureReady === false)) ? 'Starting…' : snapshot.state.replaceAll('-', ' ')
   return (
     <span className={`status ${snapshot.state}`} role="status">
+      {snapshot.busy && <LoadingSpinner />}
       <span className="status-dot" />
       {label}
       {snapshot.mode === 'local' && snapshot.state === 'recording' && snapshot.config.systemAudioEnabled && snapshot.meetingAudio &&
@@ -27,7 +29,7 @@ export function ModeBadge({ snapshot }: { snapshot: Phase2Snapshot }) {
       ) : (
         <>
           <Icon name="shield" />
-          {snapshot.mode === 'online' ? 'Online · Deepgram' : 'Offline'}
+          {snapshot.mode === 'online' ? snapshot.engine.provider === 'local' ? 'Offline · Base fallback' : 'Online · Deepgram' : 'Offline'}
         </>
       )}
     </span>

@@ -1,6 +1,8 @@
 import { SpeechConnection } from './speech-connection'
 import { createDeepgramBackend } from './deepgram-backend'
-import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, screen } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, screen, powerMonitor } from 'electron'
+import { PowerSafety } from './power-safety'
+import { SoakMonitor } from './soak-monitor'
 import type { Tray } from 'electron'
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
@@ -42,7 +44,7 @@ export function installPhase2(
   tray: Tray,
   openLibrary: () => void,
   store?: MeetingStore,
-  backend: RecordingBackend = process.env.VINXA_BACKEND === 'demo' ? createDemoBackend() : new SpeechConnection(app.getPath('userData')).mode === 'online' ? createDeepgramBackend() : createSpeechBackend(library)
+  backend: RecordingBackend = process.env.VINXA_BACKEND === 'demo' ? createDemoBackend() : new SpeechConnection(app.getPath('userData')).mode === 'online' ? createDeepgramBackend(library) : createSpeechBackend(library)
 ): () => Promise<void> {
   let overlay: BrowserWindow | undefined
   let setup: BrowserWindow | undefined
@@ -78,8 +80,28 @@ export function installPhase2(
   const meetings = store ? installMeetings(library, backend, store, id => controller.forgetDeletedMeeting(id)) : undefined
   const controller: SessionController = new SessionController(meetings?.backend ?? backend, record => saveConsent(userData, record))
   const phase5 = store && meetings ? installPhase5({ store, controller, library,
+    workspace:request=>meetings.workspace(request,snapshot()),
     openLibrary, requestStart: () => run({ type: 'start' }), changed: meetings.changed, exclusive: meetings.exclusive,
     runBackground: operation => meetings.runBackground(operation) }) : undefined
+  const powerSafety=store&&!process.env.VINXA_SMOKE_USER_DATA?new PowerSafety(powerMonitor,{
+    active:()=>['recording','paused'].includes(controller.getState()),
+    stopAndMark:async()=>{
+      const id=controller.snapshot().sessionId
+      await controller.stop()
+      if(id){store.recording(id,'interrupted',Date.now(),'Laptop suspended during recording. Recover this meeting before notes.');store.notesStatus(id,'pending','Sleep interrupted recording. Recover saved audio and transcript in Library.');meetings?.changed()}
+    },
+    notice:message=>controller.announce(message),
+    offerNewRecording:async()=>{
+      if(disposed)return
+      const choice=await dialog.showMessageBox(library,{type:'info',message:'Recording stopped for sleep.',detail:'The previous meeting is saved as interrupted for recovery. Continue as a new recording segment only after consent.',buttons:['Open workspace','New recording','Later'],defaultId:0,cancelId:2})
+      if(disposed)return
+      if(choice.response===0)openLibrary()
+      if(choice.response===1)await run({type:'start'})
+    }
+  }):undefined
+  powerSafety?.start()
+  const soak=new SoakMonitor(userData,()=>{const value=controller.snapshot();return {recording:value.state,engineReady:engine.ready,segments:value.segments.length}},message=>controller.announce(message))
+  try{soak.startIfRequested()}catch{controller.announce('Numeric soak telemetry could not start. Check profile log permissions; recording controls remain available.')}
   const shortcuts = new ShortcutBindings(globalShortcut, (action) => {
     const commands: Record<keyof Hotkeys, Phase2Command> = {
       start: { type: 'start' }, pause: { type: 'pause-resume' }, stop: { type: 'stop' }
@@ -428,7 +450,7 @@ export function installPhase2(
     publish()
     if (store && !store.setting('first-run-complete') && !process.env.VINXA_SMOKE_USER_DATA) {
       void dialog.showMessageBox(library, { type: 'info', title: 'Welcome to Vinxa', message: 'Start a meeting from the dashboard or tray.',
-        detail: 'Confirm participant consent before capture. Meeting-app mute does not mute Vinxa. Pause suspends capture; Stop saves it. Closing the overlay only hides it. Open Library or Tools from the sidebar. Ctrl+Alt+B bookmarks a moment while recording.', buttons: ['Got it'] })
+        detail: 'Open Help in the sidebar for the onboarding guide and FAQ. Confirm participant consent before capture. Meeting-app mute does not mute Vinxa. Pause suspends capture; Stop saves it. Closing the overlay only hides it. Open Library or Tools from the sidebar. Ctrl+Alt+B bookmarks a moment while recording.', buttons: ['Got it'] })
         .then(() => { if (!disposed) store.setSetting('first-run-complete', 'true') }).catch(() => undefined)
     }
   })()
@@ -436,6 +458,8 @@ export function installPhase2(
 
   return async () => {
     disposed = true
+    powerSafety?.close()
+    soak.close()
     if (pendingPublish) clearImmediate(pendingPublish)
     dragOrigin = undefined
     unsubscribe()

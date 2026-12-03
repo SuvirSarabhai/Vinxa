@@ -14,6 +14,10 @@ export default defineConfig({
     plugins: [
       react(),
       {
+        name:'production-csp',apply:'build',
+        transformIndexHtml(html){return html.replace("connect-src 'self' ws://localhost:* ws://127.0.0.1:*;","connect-src 'none';")}
+      },
+      {
         name: 'development-csp',
         apply: 'serve',
         transformIndexHtml(html) {

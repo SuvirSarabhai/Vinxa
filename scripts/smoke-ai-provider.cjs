@@ -47,7 +47,7 @@ async function main() {
       assert.ok(existsSync(script)); assert.match(readFileSync(script, 'utf8'), /UseSystemPasswordChar = \$true/)
     }
     let page = await desktop.firstWindow(); page.on('pageerror', error => report.errors.push(error.message))
-    await page.getByRole('button', { name: 'Settings', exact: true }).click()
+    await page.getByRole('button', { name: 'AI Provider', exact: true }).click()
     await page.getByRole('heading', { name: 'AI Provider', exact: true }).waitFor()
     const picker = page.getByRole('combobox', { name: 'AI provider', exact: true })
     await page.waitForFunction(() => !document.querySelector('[aria-label="AI provider"]').disabled)

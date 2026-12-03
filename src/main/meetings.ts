@@ -31,8 +31,12 @@ import { runRefinementWorker } from './refinement-worker'
 import { getAppSpeech } from './speech-service'
 import { finishSpeakers } from './postprocess'
 import { refinementSettings } from './phase5/speech'
+import { WorkspaceService } from './workspace'
+import type { WorkspaceRequest } from '../shared/workspace'
+import type { Phase2Snapshot } from '../shared/phase2'
 
 export function installMeetings(window: BrowserWindow, recording: RecordingBackend, store: MeetingStore, onDeleted: (id: string) => void) {
+  if(!store.setting('notes-enabled')&&!store.setting('notes')&&!store.setting('ai-provider'))store.setSetting('notes-enabled','false')
   markInterrupted(store)
   const settings = new NotesSettingsStore(store, safeStorage)
   networkGuard.configure(()=>{const value=settings.get();return value.provider==='openai'&&value.cloudEnabled},store)
@@ -67,6 +71,9 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
       })
       store.db.prepare("INSERT INTO postprocess_stages(meetingId,stage,status) VALUES(?,'speakers','pending')").run(id)
     }
+  }, (id, config) => {
+    if (installedSpeechModel(process.resourcesPath, 'small') && !store.get(id).refinement) refinement.register(id, config)
+    store.db.prepare("INSERT OR IGNORE INTO postprocess_stages(meetingId,stage,status) VALUES(?,'speakers','pending')").run(id)
   })
   const priority = withRecordingPriority(persisted, notes, () => operations.size > 0, () => {
     setImmediate(() => { if (!disposed) void queue.tick().catch(() => undefined) })
@@ -84,6 +91,10 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
     pendingOperations.add(work)
     try{return await work}finally{operations.delete(id);pendingOperations.delete(work)}
   }
+  const workspace=new WorkspaceService(store,notes,window,changed,()=>!disposed&&!priority.reserved&&!notes.isRunning()&&
+    [...operations].every(id=>id==='workspace')&&!store.db.prepare("SELECT 1 FROM meetings WHERE recordingStatus IN ('recording','paused','stopping','processing')").get(),sourceRoot,
+    operation=>exclusive('workspace',operation))
+  workspace.start()
   function trusted(event: IpcMainInvokeEvent): void {
     if (disposed || window.isDestroyed() || event.senderFrame !== window.webContents.mainFrame) throw new Error('Untrusted meeting request.')
   }
@@ -102,7 +113,7 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
   handle(ipcChannels.notesRetryPending,()=>{queue.retry()})
   handle(aiProviderChannel, async input => {
     const command = aiConfigurationCommandSchema.parse(input)
-    try { return await aiConfiguration.execute(command) }
+    try { const result=await aiConfiguration.execute(command);if(command.type==='save')queue.retry();return result }
     finally { if (['save', 'remove-key', 'test', 'models'].includes(command.type)) changed() }
   })
   handle(ipcChannels.privacyStatus,async()=>{
@@ -126,7 +137,7 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
     return exclusive(id,async()=>{
       assertMeetingIdle(store,id)
       const response=await dialog.showMessageBox(window,{type:'warning',title:'Permanently delete meeting?',
-        message:'Delete '+store.meeting(id).title+'?',detail:'This removes the saved transcript, summary, decisions, actions, speaker names, the consent receipt, search entries, microphone and system WAV files, metadata and derived files in this meeting’s managed folder. Exported copies outside that folder and transcript text previously sent to a cloud notes provider remain. This cannot be undone. File overwriting cannot guarantee secure erasure on SSDs or synced storage.',
+        message:'Delete '+store.meeting(id).title+'?',detail:'This removes the saved transcript, summary, decisions, actions, speaker names, consent receipt, search entries, audio and derived files, plus app migration backups containing this meeting. Exported copies and data previously sent to cloud services remain. This cannot be undone. File overwriting cannot guarantee secure erasure on SSDs or synced storage.',
         buttons:['Cancel','Permanently delete'],defaultId:0,cancelId:0,noLink:true})
       if(response.response!==1)return {cancelled:true}
       await deleteMeeting(store,id);onDeleted(id);changed();return {cancelled:false}
@@ -217,6 +228,11 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
     backend,
     changed,
     exclusive,
+    workspace(input:WorkspaceRequest,snapshot:Phase2Snapshot){
+      if(['check-recording','finish-onboarding'].includes(input.action))return exclusive('workspace',()=>workspace.request(input,snapshot),true)
+      if(['inspect','copy-diagnostics','cancel-notes','retention-preview','microphone-privacy'].includes(input.action))return workspace.request(input,snapshot)
+      return exclusive('workspace',()=>workspace.request(input,snapshot))
+    },
     runBackground<T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
       if (disposed || operations.size) return Promise.reject(new Error('Finish the current meeting operation before using Ask Vinxa.'))
       return notes.runBackground(operation)
@@ -231,6 +247,7 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
       aiConfiguration.close()
       diarizationLifetime.abort()
       disk.close()
+      workspace.close()
       if (queued) clearImmediate(queued)
       channels.forEach(channel => ipcMain.removeHandler(channel))
       try { await notes.close();await queue.close();await Promise.allSettled(pendingOperations) } finally { networkGuard.detach();store.close() }

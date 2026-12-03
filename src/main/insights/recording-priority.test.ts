@@ -8,11 +8,30 @@ import { MeetingNotesService } from './meeting-notes'
 import { NotesSettingsStore } from './settings'
 import { OllamaNotesProvider } from './ollama'
 import { MeetingStore } from '../db/repository'
+import { localResourceAdmission } from './resource-admission'
 import type { RecordingBackend, BackendEvents } from '../../shared/phase2'
+
+// This suite verifies cancellation at the HTTP boundary, not host admission.
+// A busy developer laptop must not prevent the mock request from being entered.
+vi.mock('./resource-admission', () => ({ localResourceAdmission: vi.fn().mockResolvedValue(null) }))
 
 const config = { title: 'Call', microphoneEnabled: true, systemAudioEnabled: false, microphoneDeviceId: null }
 const events: BackendEvents = { transcript: () => {}, levels: () => {}, notice: () => {}, failure: () => {} }
 const services: MeetingNotesService[] = [], stores: MeetingStore[] = [], folders: string[] = []
+it('reports a missing Ollama provider before applying host resource admission and preserves existing notes',async()=>{
+  const folder=mkdtempSync(join(tmpdir(),'vinxa-missing-provider-'));folders.push(folder)
+  const store=new MeetingStore(folder);stores.push(store);const id=randomUUID()
+  store.create(id,config,1000)
+  store.saveFinal({id:'source',meetingId:id,source:'mic',speakerId:'you',text:'Review the plan.',startMs:0,endMs:1000,isFinal:true})
+  store.recording(id,'completed',2000);store.replaceInsights(id,{summary:'Saved summary',decisions:[],actionItems:[]},'fixture','fixture')
+  const settings=new NotesSettingsStore(store,{isEncryptionAvailable:()=>false,encryptString:()=>Buffer.alloc(0),decryptString:()=>''})
+  const generate=vi.fn(),admission=vi.mocked(localResourceAdmission);admission.mockClear()
+  const notes=new MeetingNotesService(store,settings,()=>{},()=>({name:'ollama',model:'missing',available:async()=>({available:false,message:'The configured Ollama model is missing.'}),generate}))
+  services.push(notes);await notes.generate(id)
+  expect(admission).not.toHaveBeenCalled();expect(generate).not.toHaveBeenCalled()
+  expect(store.get(id).insights?.summary).toBe('Saved summary')
+  expect(store.meeting(id).notesMessage).toContain('Previous notes retained')
+})
 function backgroundService() {
   const folder = mkdtempSync(join(tmpdir(), 'vinxa-background-priority-')); folders.push(folder)
   const store = new MeetingStore(folder); stores.push(store)

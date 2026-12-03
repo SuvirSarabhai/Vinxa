@@ -1,4 +1,6 @@
 import { SpeechConnection } from './speech-connection'
+import { applyProfileReset, completeProfileReset } from './workspace-reset'
+import { installPrivateLogging } from './private-logging'
 import { app, BrowserWindow, dialog, ipcMain, Menu, Tray, session } from 'electron'
 import { MeetingStore } from './db/repository'
 import { savedNotesSettings } from './insights/settings'
@@ -149,14 +151,20 @@ if (!hasLock) {
     }
   })
   app.whenReady().then(async () => {
+    try {
+      if(await applyProfileReset(app.getPath('userData'))){await session.defaultSession.clearStorageData();await session.defaultSession.clearCache();await completeProfileReset(app.getPath('userData'))}
+    }catch{dialog.showErrorBox('Vinxa reset did not finish','Some managed data may already have been removed. Check profile permissions and restart to finish the requested reset. Exported copies outside the profile are unchanged.');app.quit();return}
     try { await applyRequestedEncryption(app.getPath('userData')) }
     catch (error) { dialog.showErrorBox('Vinxa encryption was not completed', error instanceof Error ? error.message : 'Profile encryption failed.') }
+    try { installPrivateLogging(app.getPath('userData')) } catch { dialog.showErrorBox('Private logs unavailable','Log setup failed. Check profile permissions; no transcript or keys will be written by the private logger.') }
     try { applySpeechTuning(app.getPath('userData')) }
     catch { dialog.showErrorBox('Saved speech configuration is invalid', 'Startup defaults will be used. Open Tools in the sidebar and save a valid speech configuration.') }
     // Raw pending inference snapshots stay with their managed meeting files,
     // including deletion/EFS coverage; never put private queue audio in Git.
     process.env.VINXA_INFERENCE_SPOOL_ROOT = join(app.getPath('userData'), 'meetings')
     networkGuard.install(session.defaultSession)
+    session.defaultSession.setPermissionRequestHandler((_contents,_permission,callback)=>callback(false))
+    session.defaultSession.setPermissionCheckHandler(()=>false)
     app.on('session-created',created=>networkGuard.install(created))
     createTray()
     createMainWindow()

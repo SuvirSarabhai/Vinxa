@@ -16,6 +16,17 @@ function open(folder = mkdtempSync(join(tmpdir(), 'vinxa-db-'))) {
   return store
 }
 const config = { title: 'Review', microphoneEnabled: true, systemAudioEnabled: true, microphoneDeviceId: null }
+it('persists measured processing progress across reopening and validates impossible counts',()=>{
+  const store=open(),id=randomUUID()
+  store.create(id,config,100)
+  store.processingProgress(id,{stage:'chunks',completed:2,total:5,message:'Analyzing transcript'})
+  expect(()=>store.processingProgress(id,{stage:'chunks',completed:6,total:5,message:'Invalid'})).toThrow()
+  const folder=store.userData;store.close()
+  const saved=open(folder)
+  expect(saved.get(id).progress).toEqual({stage:'chunks',completed:2,total:5,message:'Analyzing transcript'})
+  saved.db.prepare('DELETE FROM meetings WHERE id=?').run(id)
+  expect(saved.db.prepare('SELECT 1 FROM meeting_progress WHERE meetingId=?').get(id)).toBeUndefined()
+})
 afterEach(() => { for (const s of stores.splice(0)) if (s.db.open) s.close(); for (const f of folders.splice(0)) rmSync(f, { recursive: true, force: true }) })
 describe('SQLite meeting repository (real SQLite)', () => {
   it('upgrades a database that used main branch migration 6 without losing refinement jobs', () => {
@@ -41,7 +52,7 @@ describe('SQLite meeting repository (real SQLite)', () => {
     expect(upgraded.get(id).intelligence).toBeDefined()
     expect(upgraded.db.prepare("SELECT name FROM sqlite_master WHERE name='notes_sections'").get()).toBeDefined()
     expect(upgraded.db.prepare("SELECT name FROM sqlite_master WHERE name='voice_speakers'").get()).toBeDefined()
-    expect(upgraded.db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get()).toEqual({ version: 9 })
+    expect(upgraded.db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get()).toEqual({ version: 10 })
   })
   it('upgrades existing version-one records and rolls back a failed migration', () => {
     const folder = mkdtempSync(join(tmpdir(), 'vinxa-migration-')); folders.push(folder)

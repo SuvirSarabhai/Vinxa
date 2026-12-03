@@ -16,6 +16,7 @@ export async function finishSpeakers(store: MeetingStore, id: string, root: stri
   }
   store.db.prepare("UPDATE postprocess_stages SET status='running',message='Refining speakers before notes.' WHERE meetingId=? AND stage='speakers'").run(id)
   store.notesStatus(id, 'processing', 'Small completed. Refining speaker labels before notes.')
+  store.processingProgress(id,{stage:'speakers',completed:0,total:null,message:'Checking saved speaker labels before notes…'})
   changed()
   try {
     await refineSpeakers(store, id, root, signal, true)

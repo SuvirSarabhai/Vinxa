@@ -32,6 +32,7 @@ export class AIProcessingOrchestrator {
       available: async signal => { assertCurrent(); return target.available(signal) },
       generate: async request => {
         assertCurrent()
+        if(selection.provider!=='ollama')this.settings.recordConsent(selection,'meeting-insights-request-authorized')
         try { const result = await target.generate(request); assertCurrent(); return result }
         catch (error) { if (error instanceof ProviderAuthenticationError) this.settings.invalidate(selection.provider); throw error }
       }

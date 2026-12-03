@@ -5,7 +5,8 @@ import { meetingAudioStatusSchema, type MeetingAudioDiscovery, type MeetingTarge
 import { microphoneStateSchema } from './microphone'
 import type { RecordingConfig, RecordingState, TranscriptSegment, AudioSourceName, AudioFrameMetadata } from './contracts'
 
-export const recordingEngineSchema = z.object({ ready: z.boolean(), message: z.string(), captureWhilePreparing: z.boolean().optional() }).strict()
+export const recordingEngineSchema = z.object({ ready: z.boolean(), message: z.string(), captureWhilePreparing: z.boolean().optional(),
+  provider: z.enum(['local', 'deepgram']).optional(), phase: z.enum(['connecting', 'warming', 'ready', 'error']).optional(), fallback: z.boolean().optional() }).strict()
 export type RecordingEngine = z.infer<typeof recordingEngineSchema>
 
 export const phase2Channels = {
@@ -101,6 +102,7 @@ export interface Phase2Api {
 }
 
 export interface BackendEvents {
+  localFallback?(config: { language: 'en' | 'hi' | 'en-hi' | null; hotwords: string }): void
   captureStarted?(): void
   speakerAssignments?(updates: Record<string, Attribution>, speakers: z.infer<typeof speakerViewSchema>[]): void
   audioFrame?(source: AudioSourceName, pcm: Uint8Array, metadata: AudioFrameMetadata): Promise<void>

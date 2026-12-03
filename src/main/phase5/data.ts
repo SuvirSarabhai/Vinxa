@@ -4,8 +4,15 @@ import type { MeetingStore } from '../db/repository'
 import { bookmarkSchema, passageSchema } from '../../shared/phase5'
 
 export function bookmarks(store: MeetingStore, id: string) {
-  store.meeting(id)
-  return z.array(bookmarkSchema).parse(store.db.prepare('SELECT * FROM bookmarks WHERE meetingId=? ORDER BY atMs,id').all(id))
+  const meeting=store.meeting(id),transcript=store.transcript(id)
+  const rows=z.array(bookmarkSchema).parse(store.db.prepare('SELECT * FROM bookmarks WHERE meetingId=? ORDER BY atMs,id').all(id))
+  return rows.map(bookmark=>{
+    const segment=transcript.find(segment=>segment.startMs<=bookmark.atMs&&segment.endMs>=bookmark.atMs)
+    // One source can be far ahead of the other. Its newest segment cannot prove
+    // that a bookmarked moment has already been processed by both sources.
+    const pending=!segment&&['recording','paused','stopping','processing'].includes(meeting.recordingStatus)
+    return {...bookmark,status:segment?'attached' as const:pending?'pending' as const:'empty' as const,segmentId:segment?.id??null,preview:segment?.text??null}
+  })
 }
 export function addBookmark(store: MeetingStore, id: string, atMs: number) {
   const meeting = store.meeting(id)

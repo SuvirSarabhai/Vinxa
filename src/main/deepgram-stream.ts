@@ -27,14 +27,17 @@ export class DeepgramStream {
   private keepAlive?: ReturnType<typeof setInterval>
   private closing = false
   private sent = 0
+  private discardBefore = 0
   private spans: { at: number; original: number; length: number }[] = []
   private readonly generation = randomUUID()
   private partials = new Map<string, TranscriptSegment>()
   private finalized = new Set<string>()
+  private warnedMissingSpeakers=false
   private closeResult?: { promise: Promise<void>; resolve(): void; reject(error: Error): void }
   private fault?: Error
   constructor(private readonly options: { source: AudioSourceName; meetingId: string; personalMic: boolean;
     url: string; key: string; transcript(segment: TranscriptSegment): void; failure(message: string): void;
+    notice?(message:string):void;
     createSocket?: (url: string, protocols: string[]) => WebSocket }) {}
 
   async open(): Promise<void> {
@@ -92,6 +95,10 @@ export class DeepgramStream {
   private receive(value: z.infer<typeof resultSchema>): void {
     if (!this.sent) return
     const alternative = value.channel.alternatives[0]
+    if(value.is_final&&!this.options.personalMic&&alternative.words.length&&!alternative.words.some(word=>word.speaker!==undefined)&&!this.warnedMissingSpeakers){
+      this.warnedMissingSpeakers=true
+      this.options.notice?.('Deepgram returned speech without speaker labels. These passages remain Unknown; review the diarization setting and test distinct remote speakers.')
+    }
     const base = `dg-${this.options.source}-${this.generation}-${Math.round(value.start * 16000)}`
     if (this.finalized.has(base)) return
     if (value.is_final) this.finalized.add(base)
@@ -104,6 +111,7 @@ export class DeepgramStream {
     }
     const groups: { speaker: string; text: string[]; start: number; end: number }[] = []
     for (const word of alternative.words) {
+      if (word.start < this.discardBefore) continue
       const speaker = this.options.personalMic ? 'you' : word.speaker === undefined ? 'unknown'
         : `dg-${this.options.source}-${this.generation}-${word.speaker}`
       const text = word.punctuated_word ?? word.word
@@ -111,7 +119,7 @@ export class DeepgramStream {
       if (last?.speaker === speaker) { last.text.push(text); last.end = word.end }
       else groups.push({ speaker, text: [text], start: word.start, end: word.end })
     }
-    if (!groups.length && alternative.transcript.trim()) groups.push({ speaker: this.options.personalMic ? 'you' : 'unknown',
+    if (!groups.length && !alternative.words.length && value.start >= this.discardBefore && alternative.transcript.trim()) groups.push({ speaker: this.options.personalMic ? 'you' : 'unknown',
       text: [alternative.transcript], start: value.start, end: value.start + value.duration })
     groups.forEach((group, index) => {
       const segment: TranscriptSegment = { id: base + (value.is_final ? '-final-' : '-partial-') + index,
@@ -123,6 +131,12 @@ export class DeepgramStream {
       }
       this.options.transcript(segment)
     })
+  }
+  /** Invalidate submitted microphone text at a mute/device epoch boundary. */
+  discardPending(): void {
+    this.discardBefore = this.sent / 16000
+    for (const partial of this.partials.values()) this.options.transcript({ ...partial, text: '', isFinal: true })
+    this.partials.clear()
   }
   async close(): Promise<void> {
     if (this.fault) { this.abort(); throw this.fault }

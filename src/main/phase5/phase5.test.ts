@@ -32,6 +32,19 @@ afterEach(() => {
 })
 
 describe('Phase 5 persistence and privacy boundaries', () => {
+  it('attaches a lagging bookmark only to speech covering its exact time',()=>{
+    const {store,id}=fixture();addBookmark(store,id,5000)
+    expect(bookmarks(store,id)[0]).toMatchObject({status:'pending',preview:null})
+    store.saveFinal({id:'ahead',meetingId:id,source:'mic',speakerId:'you',text:'Other source is ahead',startMs:7000,endMs:8000,isFinal:true})
+    expect(bookmarks(store,id)[0]).toMatchObject({status:'pending',preview:null})
+    store.saveFinal({id:'matching',meetingId:id,source:'system',speakerId:'remote',text:'Matching moment',startMs:4900,endMs:5100,isFinal:true})
+    expect(bookmarks(store,id)[0]).toMatchObject({status:'attached',segmentId:'matching',preview:'Matching moment'})
+    addBookmark(store,id,9000);store.recording(id,'completed',10000)
+    expect(bookmarks(store,id)[1]).toMatchObject({status:'empty',preview:null,segmentId:null})
+  })
+  it('requires accessible in-call controls for browser detection',()=>{
+    expect(callCandidates([{process:'chrome',title:'Google Meet',inCall:true},{process:'msedge',title:'Meet - abc',inCall:false},{process:'firefox',title:'News',inCall:true}])).toEqual(['chrome'])
+  })
   it('blocks notes and clustering for older meetings while a recording is active', async () => {
     const { store, id } = fixture()
     store.recording(id, 'completed', 2500)

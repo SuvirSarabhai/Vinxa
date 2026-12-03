@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { processingProgressSchema } from './processing-progress'
 import { diarizationViewSchema, speakerCommandSchema } from './diarization'
 import { intelligenceEditSchema, intelligenceMetaSchema, intelligenceSectionSchema, originSchema } from './intelligence'
 import type { Phase4Api } from './phase4'
@@ -37,7 +38,8 @@ export const meetingDetailSchema = z.object({
   diarization: diarizationViewSchema.optional(),
   bookmarks: z.array(bookmarkSchema).optional(),
   intelligence: intelligenceMetaSchema.optional(),
-  refinement: refinementStatusSchema.optional()
+  refinement: refinementStatusSchema.optional(),
+  progress: processingProgressSchema.optional()
 }).strict()
 export type MeetingDetail = z.infer<typeof meetingDetailSchema>
 export const librarySchema = z.object({

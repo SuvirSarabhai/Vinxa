@@ -1,10 +1,11 @@
 import { powershell } from './windows'
 
-export interface CallWindow { process: string; title: string }
-/** Window-title heuristic, not a conferencing API or proof of an active call. */
+export interface CallWindow { process: string; title: string; inCall?:boolean }
+/** Browser hints require in-call UI controls as well as a meeting title. */
 export function callCandidates(windows: CallWindow[]): string[] {
   return [...new Set(windows.filter(w =>
-    (/^(zoom|teams|ms-teams)$/i.test(w.process) && /\b(meeting|in a call|call with|call in progress)\b/i.test(w.title)))
+    (/^(zoom|teams|ms-teams)$/i.test(w.process) && /\b(meeting|in a call|call with|call in progress)\b/i.test(w.title))||
+    (/^(chrome|msedge|firefox)$/i.test(w.process)&&w.inCall===true&&/google meet|\bmeet\s*[-–]|teams|zoom/i.test(w.title)))
     .map(w => w.process.toLowerCase()))]
 }
 export class MeetingDetector {
@@ -25,7 +26,30 @@ export class MeetingDetector {
     if (this.running || !this.timer || this.closed) return
     this.running = true
     try {
-      const output = await powershell(`$ErrorActionPreference='Stop'; $items=@(Get-Process -Name Zoom,Teams,ms-teams -ErrorAction SilentlyContinue | Where-Object {$_.MainWindowTitle} | ForEach-Object {@{process=$_.ProcessName;title=$_.MainWindowTitle}}); ConvertTo-Json -InputObject $items -Compress`)
+      const output = await powershell(`
+$ErrorActionPreference='Stop'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$items=@(Get-Process -Name Zoom,Teams,ms-teams,chrome,msedge,firefox -ErrorAction SilentlyContinue | Where-Object {$_.MainWindowTitle} | ForEach-Object {
+  $inCall=$false
+  if($_.ProcessName -match '^(chrome|msedge|firefox)$' -and $_.MainWindowTitle -match 'Google Meet|Meet\\s*[-–]|Teams|Zoom'){
+    try{
+      $element=[System.Windows.Automation.AutomationElement]::FromHandle($_.MainWindowHandle)
+      $condition=[System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Button)
+      $buttons=$element.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition)
+      $leave=$false;$mic=$false
+      for($i=0;$i -lt [Math]::Min($buttons.Count,1000);$i++){
+        $name=$buttons[$i].Current.Name
+        if($name -match 'leave call|leave meeting|hang up|end call'){$leave=$true}
+        if($name -match 'microphone|mute|unmute'){$mic=$true}
+      }
+      $inCall=$leave -and $mic
+    }catch{}
+  }
+  @{process=$_.ProcessName;title=$_.MainWindowTitle;inCall=$inCall}
+})
+ConvertTo-Json -InputObject $items -Compress
+`)
       if (!this.timer || this.closed) return
       const parsed: unknown = JSON.parse(output || '[]')
       if (!Array.isArray(parsed)) return
