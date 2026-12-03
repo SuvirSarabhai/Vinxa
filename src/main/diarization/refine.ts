@@ -1,16 +1,18 @@
-import { open } from 'node:fs/promises'
+import { open, stat } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { managedFiles } from '../managed-files'
 import { assertMeetingIdle } from '../delete-meeting'
 import type { MeetingStore } from '../db/repository'
 import type { SpeakerTurn } from '../../shared/diarization'
 import { DiarizationStore } from './store'
 import { unknown } from './registry'
-import { diarizationRuntime, DiarizationWorker, type AudioWindow, type Evidence } from './worker'
+import { diarizationRuntime, DiarizationWorker, evidenceSchema, type AudioWindow, type Evidence } from './worker'
 
 /** Saved PCM is read in 2s copies, through the exact live engine, CPU only. */
-export async function refineSpeakers(store:MeetingStore,id:string,root:string,signal?:AbortSignal):Promise<number> {
+export async function refineSpeakers(store:MeetingStore,id:string,root:string,signal?:AbortSignal, background=false):Promise<number> {
   signal?.throwIfAborted()
-  assertMeetingIdle(store,id)
+  if (!background) assertMeetingIdle(store,id)
+  else if (store.meeting(id).recordingStatus !== 'completed') throw new Error('Finish saving audio before speaker refinement.')
   if(store.db.prepare("SELECT 1 FROM meetings WHERE recordingStatus IN ('recording','paused','stopping','processing')").get())throw new Error('Stop recording before refining speakers.')
   const data=new DiarizationStore(store,id),view=data.view(),meeting=store.meeting(id)
   if(!view.microphoneMode)throw new Error('Refinement requires a meeting recorded with live speaker attribution.')
@@ -23,6 +25,11 @@ export async function refineSpeakers(store:MeetingStore,id:string,root:string,si
   // Resolve the runtime before constructing the worker so unavailable setups
   // fail immediately without leaving a pending inference promise.
   const runtime=diarizationRuntime(root,process.resourcesPath)
+  const modelIdentity = await Promise.all([runtime.env.VINXA_LIVE_DIARIZATION_MODEL, runtime.env.VINXA_LIVE_DIARIZATION_VAD].map(async path => {
+    if (!path) return null
+    const info = await stat(path)
+    return [path, info.size, info.mtimeMs]
+  }))
   const worker=new DiarizationWorker(()=>runtime,(_window,e)=>{pending?.(e);pending=undefined;reject=undefined},message=>{
     if(/unavailable|stopped|behind/.test(message)){failure=message;reject?.(new Error(message))}
   },Number.POSITIVE_INFINITY)
@@ -49,7 +56,12 @@ export async function refineSpeakers(store:MeetingStore,id:string,root:string,si
         for(let offset=0;offset<bytes;offset+=64000){
           const pcm=Buffer.alloc(Math.min(64000,bytes-offset));const {bytesRead}=await file.read(pcm,0,pcm.length,44+offset)
           if(bytesRead!==pcm.length)throw new Error('Saved WAV is incomplete.')
-          const e=await analyze({source,startSample:offset/2,pcm,queuedAt:performance.now()})
+          const key=createHash('sha256').update(JSON.stringify([1,source,offset,modelIdentity])).update(pcm).digest('hex')
+          const saved=store.db.prepare("SELECT value FROM postprocess_chunks WHERE meetingId=? AND stage='speakers' AND key=?").get(id,key) as {value:string}|undefined
+          const cached=evidenceSchema.safeParse(saved ? JSON.parse(saved.value) : undefined)
+          const e=cached.success ? cached.data : await analyze({source,startSample:offset/2,pcm,queuedAt:performance.now()})
+          signal?.throwIfAborted()
+          if(!cached.success)store.db.prepare("INSERT OR REPLACE INTO postprocess_chunks VALUES(?,'speakers',?,?)").run(id,key,JSON.stringify(e))
           const attribution=e.embedding?registry.assign(e.embedding,source,e.speechMs):{...unknown}
           for(const [a,b] of e.spans)if(b>a&&b<=pcm.length/2)turns.push({...attribution,source,startMs:Math.floor((offset/2+a)/16),endMs:Math.floor((offset/2+b)/16)})
           if(turns.length>20000)throw new Error('Too many speech boundaries; live labels retained.')
@@ -72,6 +84,8 @@ export async function refineSpeakers(store:MeetingStore,id:string,root:string,si
         if(data.assign(segment).speakerId!==before)changes++
       }
       data.message(`Refined ${changes} speaker assignments. Review Transcript; Undo restores the previous labels. Manual corrections and names were retained.`)
+      if(background)store.db.prepare("UPDATE postprocess_stages SET status='completed',message='Speaker refinement completed.' WHERE meetingId=? AND stage='speakers'").run(id)
+      store.db.prepare("DELETE FROM postprocess_chunks WHERE meetingId=? AND stage='speakers'").run(id)
     })()
     return changes
   }finally{await worker.close()}

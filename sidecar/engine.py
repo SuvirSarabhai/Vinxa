@@ -58,6 +58,17 @@ class WordInference:
     encoder_frames: int = 0
 
 
+@dataclass(frozen=True)
+class TextInference:
+    text: str
+    inference_seconds: float
+    started_monotonic_seconds: float
+    completed_monotonic_seconds: float
+    language: str | None
+    language_probability: float | None
+    segments_filtered: int = 0
+
+
 def model_cache(path: str | Path | None = None) -> Path:
     configured = path or os.environ.get("VINXA_MODEL_DIR")
     base = Path(os.environ.get("LOCALAPPDATA", Path.home() / ".cache"))
@@ -128,7 +139,7 @@ class SpeechEngine:
             whisper = importlib.import_module("faster_whisper")
             self._model = whisper.WhisperModel(identifier, device=self.device, compute_type=self.compute_type,
                                              cpu_threads=self.cpu_threads, download_root=str(self.cache_dir),
-                                             local_files_only=self.local_files_only)
+                                             local_files_only=self.local_files_only, num_workers=1)
         except ImportError as error:
             raise SpeechEngineError("DEPENDENCY_MISSING", "Install the Phase 1 Python dependencies") from error
         except Exception as error:
@@ -240,9 +251,77 @@ class SpeechEngine:
                                  started_monotonic, monotonic(), metrics.encoder_seconds, metrics.decoder_seconds,
                                  metrics.alignment_seconds, metrics.encoder_calls, metrics.encoder_frames)
 
+    def transcribe_live(self, samples, *, language='en') -> TextInference:
+        """Decode one disjoint live chunk. Bounds are capture bounds, not word alignment.
+
+        Small refinement still uses transcribe_samples and aligned word times.
+        The upstream Silero gate supplies VAD; running a second VAD here would
+        change the timeline and charge the CPU for the same filtering twice.
+        """
+        import numpy as np
+        audio = np.asarray(samples, dtype=np.float32)
+        if audio.ndim != 1 or not 0 < len(audio) <= 160000 or not np.isfinite(audio).all() or np.max(np.abs(audio)) > 1:
+            raise SpeechEngineError('INVALID_AUDIO', 'Expected bounded 16 kHz mono live audio')
+        quiet = float(np.sqrt(np.mean(audio.astype(np.float64) ** 2))) < .003
+        with self._lock, ExitStack() as policies:
+            self._load()
+            started = monotonic()
+            try:
+                policies.enter_context(live_encoder_context(self._model, len(audio), self.encoder_context_seconds))
+                hinglish = language == 'en-hi'
+                if hinglish:
+                    if self.model_name.endswith('.en'):
+                        raise ValueError('Hinglish requires a multilingual model')
+                    policies.enter_context(restrict_languages(self._model, ('en', 'hi')))
+                automatic = (hinglish or language is None) and not self.model_name.endswith('.en')
+                iterator, info = self._model.transcribe(audio, language='en' if automatic else language,
+                    task='transcribe', multilingual=automatic, beam_size=1, temperature=0.0,
+                    condition_on_previous_text=False, without_timestamps=True, word_timestamps=False,
+                    vad_filter=False, hotwords=None if quiet else self.hotwords,
+                    no_speech_threshold=0.6, log_prob_threshold=-1.0, compression_ratio_threshold=2.4)
+                text, filtered = [], 0
+                for segment in iterator:
+                    if (getattr(segment, 'avg_logprob', 0) < -1.0 or
+                        (getattr(segment, 'no_speech_prob', 0) >= .6 and getattr(segment, 'avg_logprob', 0) < -.5) or
+                        getattr(segment, 'compression_ratio', 1) > 2.4):
+                        filtered += 1
+                    elif quiet and normalized(segment.text) in {'thankyouforwatching', 'thanksforwatching', 'subscribe'}:
+                        filtered += 1
+                    elif segment.text.strip():
+                        text.append(segment.text.strip())
+                completed = monotonic()
+                # Hinglish detection is per segment; the seed's probability is
+                # not evidence of the language actually used by every segment.
+                return TextInference(' '.join(text), completed - started, started, completed,
+                    'en-hi' if hinglish else getattr(info, 'language', language),
+                    None if automatic else getattr(info, 'language_probability', None), filtered)
+            except Exception as error:
+                raise SpeechEngineError('INFERENCE_FAILED', 'Local live text inference failed') from error
+
     def warmup(self, *, language="en"):
         import numpy as np
+        from faster_whisper.tokenizer import Tokenizer
         self.load()
-        # Only execute synthetic inference; never publish or save its hypothesis.
-        # Synthetic silence is warm-up, not evidence for a detected language.
-        self.transcribe_samples(np.zeros(8000, dtype=np.float32), language="en" if language in (None, 'en-hi') else language)
+        # Silence transcription may skip alignment entirely. Explicitly warm
+        # the encoder, language head, decoder and alignment before readiness.
+        # Synthetic tokens are discarded; no microphone or reference audio.
+        with self._lock, live_encoder_context(self._model, 96000, self.encoder_context_seconds):
+            try:
+                features = self._model.feature_extractor(np.zeros(96000, dtype=np.float32))
+                encoded = self._model.encode(features)
+                multilingual = self._model.model.is_multilingual
+                if multilingual and language in (None, 'en-hi'):
+                    self._model.model.detect_language(encoded)
+                languages = ('en', 'hi') if multilingual and language == 'en-hi' else (language or 'en',)
+                for selected in languages:
+                    tokenizer = Tokenizer(self._model.hf_tokenizer, multilingual=multilingual,
+                                          task='transcribe', language=selected)
+                    prompt = list(tokenizer.sot_sequence)
+                    self._model.model.generate(encoded, [prompt], beam_size=1,
+                                               max_length=len(prompt) + 2, suppress_blank=True)
+                    # Known synthetic token forces the same word alignment path
+                    # even if native generation on silence returns no words.
+                    if os.environ.get('VINXA_LIVE_TEXT_ONLY') != '1':
+                        self._model.find_alignment(tokenizer, [tokenizer.encode(' hello')], encoded, num_frames=600)
+            except Exception as error:
+                raise SpeechEngineError('WARMUP_FAILED', 'Speech encoder, decoder or alignment warmup failed') from error

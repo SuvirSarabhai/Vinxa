@@ -4,7 +4,7 @@ import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { migrate } from './migrations'
-import { meetingSchema, meetingDetailSchema, librarySchema, meetingIdSchema, meetingCommandSchema } from '../../shared/meetings'
+import { meetingSchema, meetingDetailSchema, librarySchema, meetingIdSchema, meetingCommandSchema, refinementCandidateSchema } from '../../shared/meetings'
 import type { Meeting, MeetingRepository, NoteSources, TranscriptRepository } from '../../shared/meetings'
 import { meetingInsightsSchema, recordingConfigSchema, transcriptSegmentSchema } from '../../shared/schemas'
 import type { MeetingInsights, RecordingConfig, TranscriptSegment } from '../../shared/contracts'
@@ -71,7 +71,14 @@ export class MeetingStore implements MeetingRepository, TranscriptRepository {
     for (const speaker of diarization.speakers) if (!speaker.mergedInto) names[speaker.id] = speaker.displayName
     names.unknown = 'Unknown'
     const topics = topicNotes(this, id)
-    const refinement = this.db.prepare('SELECT status,message FROM meeting_refinements WHERE meetingId=?').get(id)
+    const job = this.db.prepare('SELECT status,message,result FROM meeting_refinements WHERE meetingId=?').get(id) as
+      {status:string;message:string;result:string|null} | undefined
+    let candidate: z.infer<typeof refinementCandidateSchema> | undefined
+    if (job?.status === 'failed' && job.result) {
+      try { candidate = refinementCandidateSchema.parse(JSON.parse(job.result).sources) }
+      catch { /* Invalid worker output is never offered for acceptance. */ }
+    }
+    const refinement = job ? { status: job.status, message: job.message, ...(candidate ? { candidate } : {}) } : undefined
     return meetingDetailSchema.parse({ meeting, transcript: this.transcript(id), actions, speakers: names, diarization, bookmarks: bookmarks(this, id), intelligence: intelligenceMeta(this, id), refinement,
       insights: notes ? { summary: notes.summary, ...(topics.length ? {notes: topics} : {}), decisions,
         actionItems: actions.map(row => { const { id: _id, ...action } = z.object({

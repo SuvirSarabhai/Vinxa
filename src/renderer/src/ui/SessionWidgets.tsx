@@ -5,7 +5,8 @@ import { MicrophoneControl } from './MicrophoneControl'
 
 export function StatusBadge({ snapshot }: { snapshot: Phase2Snapshot }) {
   const label =
-    snapshot.busy && snapshot.state === 'awaiting-consent' ? 'Starting…' : snapshot.state.replaceAll('-', ' ')
+    snapshot.busy && (snapshot.state === 'awaiting-consent' ||
+      (snapshot.state === 'recording' && snapshot.captureReady === false)) ? 'Starting…' : snapshot.state.replaceAll('-', ' ')
   return (
     <span className={`status ${snapshot.state}`} role="status">
       <span className="status-dot" />
@@ -26,7 +27,7 @@ export function ModeBadge({ snapshot }: { snapshot: Phase2Snapshot }) {
       ) : (
         <>
           <Icon name="shield" />
-          Local
+          {snapshot.mode === 'online' ? 'Online · Deepgram' : 'Offline'}
         </>
       )}
     </span>
@@ -51,7 +52,7 @@ export function SessionControls({
       {!compact && (
         <button
           className="primary start-button"
-          disabled={!canStart || busy || !snapshot.engine.ready}
+          disabled={!canStart || busy || (!snapshot.engine.ready && !snapshot.engine.captureWhilePreparing)}
           onClick={() => void command({ type: 'start' })}
         >
           <Icon name="play" />

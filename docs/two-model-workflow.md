@@ -1,5 +1,36 @@
 # Base live, small after Stop
 
+## Manual refinement and warning review
+
+In Library, a completed meeting without generated notes can use **Refine saved
+audio with small**, including while the app runs in Online mode. Small must be
+cached, but the local live speech engine and Ollama are not required. Online
+recordings are not automatically replaced with local Small output: a good cloud
+transcript may be more accurate. Offline automatic refinement requires the
+two-model checkbox to be enabled before recording.
+
+If Small completes with quality warnings, the source transcript remains intact.
+The Library now exposes **Compare original and refined text** and the warnings.
+Review the candidate against the audio, check the acknowledgement, then choose
+**Apply reviewed refinement**. This applies the existing result without another
+inference run; it also works for older saved warning results. Timestamp,
+missing-source and severe-omission checks still block invalid replacements.
+Changed transcripts or speaker labels require a new refinement run. Existing
+notes prevent replacement because their citations reference the current text.
+
+Refined text appears in Library and future exports; the old live overlay does
+not replay it. Original live text remains in the local refinement record. Local
+notes run afterward when Ollama is available; its absence does not block Small.
+
+Run `pnpm typecheck`, `pnpm test`, `pnpm build`, then `pnpm dev`. Test one old
+warning result and one new manual refinement in Online mode. Confirm review
+acceptance updates Library/export, leaves the original on disk, and does not
+require Ollama. Keep a known good Deepgram transcript unless the candidate is
+better. Starting a new recording should cancel active inference and queue it
+for continuation afterward.
+
+## Automatic offline workflow
+
 New local recordings default to multilingual **base** for live captions and
 **small** for post-recording refinement. Tools → Speech configuration contains
 “Use base live and small after Stop”. Existing saved speech settings without
@@ -7,6 +38,25 @@ this field also enable it; existing completed meetings are not reprocessed.
 Language and hotwords are captured from the active engine when recording begins,
 so editing settings afterward cannot change a queued meeting's language hints.
 Save and fully Quit/reopen to change this mode or speech settings.
+
+Startup warms the encoder, language detection and decoder using synthetic input.
+Two-model live captions no longer run word alignment. English/Hindi mode warms
+both decoder prompts. VAD is exercised and reset, then reused across warm sessions.
+During cold preparation, consenting to recording starts durable audio capture;
+live captions attach once speech is ready. Only two seconds per source are kept
+for live catch-up. Older audio is explicitly deferred to small after Stop.
+After consent the status says Starting until devices have started; speak only
+after it says Recording. Engine readiness is separate from capture readiness.
+The recording timeline still includes device-start delay for honest alignment
+with saved audio; audio spoken before capture starts cannot be recovered.
+
+Automatic background work waits for live engine preparation to settle and chooses the newest
+eligible saved meeting first. It checks every five seconds, respecting provider
+retry backoff. Small reports preparation and completed/total window counts in
+Library. A new recording cancels refinement; completed decoder windows are
+checkpointed in SQLite and reused after restart when audio/configuration match.
+VAD preparation is repeated. Speaker evidence and validated notes requests are
+also checkpointed; cancellation cannot commit a partly refined transcript.
 
 When enabled, base and live beam 1 take precedence over the single-model choice
 and model/beam environment overrides. Active speech settings show what is used.
@@ -19,11 +69,15 @@ live transcript available with a refinement error and retry/fallback controls.
 
 1. Base captures live captions; final live text and separate mic/system WAVs are
    saved as before. Stop finishes durable saving before background work starts.
-   The caption worker keeps at most one waiting snapshot per source, bounded to
-   the latest six seconds, plus its current inference. It does not spill a
-   historical final-transcript FIFO to disk in two-model mode. Under overload,
-   live coverage can be incomplete; a notice says that small will process the
-   separately saved audio. The complete WAV remains the refinement input.
+   The caption worker decodes non-overlapping approximately one-second chunks,
+   with capture-bound timestamps rather than word alignment. It keeps two
+   waiting chunks per source and one shared inference. At three seconds of
+   backlog it uses two-second chunks. Waiting adjacent chunks can coalesce up to
+   four seconds before capacity is discarded. At eight seconds it defers stale
+   jobs, but does not suspend the whole system lane. Exact skipped spans
+   are reported in notices and numeric logs. Audio saving continues independently.
+   These thresholds control degradation; they do not prove a latency target.
+   Small still receives the complete saved WAVs.
 2. Library displays pending/running refinement. Export is available using the
    current saved live text. The overlay continues showing the live session;
    follow post-recording results in Library.

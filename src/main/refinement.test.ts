@@ -33,6 +33,104 @@ function addMeeting(store: MeetingStore) {
   return id
 }
 const config = { language: 'en-hi' as const, hotwords: 'Navya' }
+
+it('offers a completed warning result for review and applies it without rerunning inference or requiring Ollama',async()=>{
+  const {store,id}=fixture()
+  const candidate=output()
+  candidate.sources.mic.warnings=['Repeated words were detected; check whether they were actually spoken.']
+  const runner=vi.fn<RefinementRunner>().mockResolvedValue(candidate)
+  const refinement=new MeetingRefinement(store,runner,()=>{})
+  refinement.request(id,config)
+  await expect(refinement.ensure(id,new AbortController().signal)).rejects.toThrow('needs review')
+  expect(store.transcript(id)[0].text).toBe('Live name')
+  expect(store.get(id).refinement?.candidate?.mic?.segments[0].text).toBe('Navya approved the plan')
+  await refinement.applyReviewed(id)
+  expect(runner).toHaveBeenCalledOnce()
+  expect(store.get(id).refinement?.status).toBe('completed')
+  expect(store.get(id).refinement?.candidate).toBeUndefined()
+  expect(store.transcript(id)[0].text).toBe('Navya approved the plan')
+  expect(store.meeting(id).notesStatus).toBe('pending')
+  expect(store.db.prepare('SELECT originalTranscript FROM meeting_refinements WHERE meetingId=?').get(id)).toEqual({originalTranscript:expect.stringContaining('Live name')})
+})
+
+it('never accepts invalid timestamps or empty speech sources even through reviewed acceptance',async()=>{
+  const {store,id}=fixture()
+  const candidate=output()
+  candidate.sources.mic.warnings=['Review required']
+  const refinement=new MeetingRefinement(store,async()=>candidate,()=>{})
+  refinement.register(id,config)
+  await expect(refinement.ensure(id,new AbortController().signal)).rejects.toThrow('needs review')
+  candidate.sources.mic.segments[0].end_ms=2000
+  store.db.prepare('UPDATE meeting_refinements SET result=? WHERE meetingId=?').run(JSON.stringify(candidate),id)
+  await expect(refinement.applyReviewed(id)).rejects.toThrow()
+  expect(store.transcript(id)[0].text).toBe('Live name')
+  candidate.sources.mic.segments=[]
+  store.db.prepare('UPDATE meeting_refinements SET result=? WHERE meetingId=?').run(JSON.stringify(candidate),id)
+  await expect(refinement.applyReviewed(id)).rejects.toThrow('omitted a source')
+  expect(store.transcript(id)[0].text).toBe('Live name')
+})
+
+it('requires a fresh review candidate if the saved transcript changed',async()=>{
+  const {store,id}=fixture(),candidate=output()
+  candidate.sources.mic.warnings=['Review required']
+  const refinement=new MeetingRefinement(store,async()=>candidate,()=>{})
+  refinement.register(id,config)
+  await expect(refinement.ensure(id,new AbortController().signal)).rejects.toThrow('needs review')
+  store.db.prepare("UPDATE transcript_segments SET text='Edited live text' WHERE meetingId=?").run(id)
+  await expect(refinement.applyReviewed(id)).rejects.toThrow('changed')
+  refinement.retry(id)
+  await expect(refinement.ensure(id,new AbortController().signal)).rejects.toThrow('needs review')
+  await refinement.applyReviewed(id)
+  expect(store.transcript(id)[0].text).toBe('Navya approved the plan')
+})
+
+it('can queue a single-model recording for refinement and completes it without Ollama', async () => {
+  const { store, id } = fixture()
+  const runner = vi.fn<RefinementRunner>().mockResolvedValue(output())
+  const refinement = new MeetingRefinement(store, runner, () => {})
+  expect(store.get(id).refinement).toBeUndefined()
+  refinement.request(id, config)
+  const settings = new NotesSettingsStore(store, { isEncryptionAvailable: () => false, encryptString: () => Buffer.alloc(0), decryptString: () => '' })
+  const service = new MeetingNotesService(store, settings, () => {}, () => ({ name: 'test', model: 'offline',
+    available: async () => ({ available: false, message: 'Ollama unavailable' }), generate: vi.fn() }), refinement)
+  services.push(service)
+  await service.generate(id)
+  expect(runner).toHaveBeenCalledOnce()
+  expect(store.get(id).refinement?.status).toBe('completed')
+  expect(store.transcript(id)[0].text).toContain('Navya')
+  expect(store.meeting(id).notesStatus).toBe('pending')
+})
+
+it('requeues pending refinement without replacing its captured language or hints', () => {
+  const { store, id } = fixture()
+  const refinement = new MeetingRefinement(store, async () => output(), () => {})
+  refinement.register(id, config)
+  refinement.request(id, { language: 'en', hotwords: 'Changed' })
+  expect(store.db.prepare('SELECT config FROM meeting_refinements WHERE meetingId=?').get(id))
+    .toEqual({ config: JSON.stringify(config) })
+})
+
+it('persists completed chunks across cancellation and reuses them after recovery', async () => {
+  const { store, id } = fixture()
+  const controller = new AbortController()
+  const saved = { source: 'mic' as const, key: 'a'.repeat(64), value: { words: [{text:'Navya',start:0,end:1600}],
+    inference_seconds: .1, segments_filtered: 0, words_outside_window: 0 } }
+  const runner = vi.fn<RefinementRunner>().mockImplementationOnce(async (_request, _signal, _progress, checkpoint) => {
+    checkpoint!(saved)
+    controller.abort()
+    throw new Error('Interrupted')
+  }).mockImplementationOnce(async request => {
+    expect(request.checkpoints).toEqual([saved])
+    return output()
+  })
+  const refinement = new MeetingRefinement(store, runner, () => {})
+  refinement.register(id, config)
+  await expect(refinement.ensure(id, controller.signal)).rejects.toThrow('Interrupted')
+  refinement.recover()
+  await refinement.ensure(id, new AbortController().signal)
+  expect(store.db.prepare('SELECT * FROM refinement_chunks WHERE meetingId=?').all(id)).toEqual([])
+  expect(store.get(id).refinement?.status).toBe('completed')
+})
 function output(text = 'Navya approved the plan') {
   return { version: 1, model: 'small', processingSeconds: 0.2, sources: { mic: {
     status: 'completed', sampleCount: 16000, warnings: [] as string[], segments: [{ text, start_ms: 0, end_ms: 900 }]

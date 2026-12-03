@@ -1,5 +1,14 @@
 # Project Documentation
 
+[Online Deepgram / Offline speech setup and acceptance checks](deepgram-online-mode.md)
+
+[Live pipeline implementation and user-run acceptance checks](live-pipeline-implementation-2026-12-02.md)
+documents text-only base captions, cold-start capture, the output-monitor fix,
+resumable post-processing, and the aligned/text-only replay benchmark.
+
+[Latest local integration and Ollama setup](local-integration-2026-12-02.md)
+records the pulled intelligence/diarization features and remaining user-run checks.
+
 [Section 3.4 meeting intelligence and Ask Vinxa](meeting-intelligence.md)
 describes editable notes, citations, review, regeneration, safe answers and
 the annotated quality evaluator.

@@ -5,6 +5,24 @@ import {join} from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {MeetingStore} from '../db/repository'
 import {NotesQueue} from './queue'
+it('does not start old refinement during speech warmup and selects the newest saved meeting afterward', async () => {
+ const dir=mkdtempSync(join(tmpdir(),'vinxa-queue-startup-')),store=new MeetingStore(dir)
+ const older=randomUUID(),newer=randomUUID(),calls:string[]=[]
+ let ready=false
+ for(const [id,startedAt] of [[older,0],[newer,1000]] as const){
+  store.create(id,{title:'Queued',microphoneEnabled:true,systemAudioEnabled:false,microphoneDeviceId:null},startedAt)
+  store.recording(id,'completed',startedAt+500)
+ }
+ const queue=new NotesQueue(store,{isRunning:()=>false,generate:async id=>{
+  calls.push(id);store.notesStatus(id,'completed')
+ }},()=>{},()=>ready,()=>0)
+ try{
+  await queue.tick();expect(calls).toEqual([])
+  expect(store.db.prepare('SELECT * FROM notes_queue').all()).toEqual([])
+  ready=true;await queue.tick();expect(calls).toEqual([newer])
+  await queue.tick();expect(calls).toEqual([newer,older])
+ }finally{await queue.close();store.close();rmSync(dir,{recursive:true,force:true})}
+})
 it('persists retry backoff across restarts, prevents duplicate processing, skips interrupted meetings',async()=>{
  const dir=mkdtempSync(join(tmpdir(),'vinxa-queue-'));let store=new MeetingStore(dir),now=0,calls=0
  const id=randomUUID(),interrupted=randomUUID()

@@ -92,7 +92,7 @@ function Overlay({
           <div className="overlay-session-bar">
             <SessionControls snapshot={snapshot} command={command} busy={busy} compact />
             <span className="muted">
-              {snapshot.mode === 'demo' ? 'Written sample · no audio captured' : 'Live local transcript'}
+              {snapshot.mode === 'demo' ? 'Written sample · no audio captured' : snapshot.mode === 'online' ? 'Live Deepgram transcript' : 'Live local transcript'}
             </span>
           </div>
           {error && (

@@ -46,7 +46,7 @@ export function withMeetingPersistence(backend: RecordingBackend, store: Meeting
     return stopping
   }
   return {
-    mode: 'local',
+    mode: backend.mode,
     bindOwner: owner => backend.bindOwner?.(owner),
     onEngine: listener => backend.onEngine?.(listener) ?? (() => undefined),
     async start(config, id, events, epoch) {

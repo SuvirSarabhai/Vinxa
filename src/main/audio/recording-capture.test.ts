@@ -40,6 +40,7 @@ vi.mock('electron', () => ({
 
 import { RecordingCapture } from './recording-capture'
 import { vinxaMicrophone } from './microphone-state'
+import { watchWindowsDefaultOutput } from './windows-output-monitor'
 let capture: RecordingCapture | undefined
 afterEach(async () => {
   await capture?.abort()
@@ -50,6 +51,23 @@ afterEach(async () => {
 })
 
 describe('production capture coordinator', () => {
+  it('keeps meeting fallback capture running while the output watcher prepares and aborts that watcher on stop', async () => {
+    const target = { id: 'zoom.exe:123:10', pid: 123, name: 'zoom.exe', label: 'Zoom', title: 'Zoom', active: true, dedicated: false }
+    fake.discover.mockResolvedValue({ supported: true, candidates: [target] })
+    fake.nativeStart.mockResolvedValue(undefined); fake.nativeStop.mockResolvedValue(0)
+    let signal: AbortSignal | undefined
+    vi.mocked(watchWindowsDefaultOutput).mockImplementationOnce((_path, _changed, _failed, abort) => {
+      signal = abort
+      return new Promise(() => {})
+    })
+    capture = new RecordingCapture(vi.fn(), vi.fn(), vi.fn(), { notice: vi.fn(), sourceLost: vi.fn() })
+    await capture.start({ title: 'Fallback startup', microphoneEnabled: false, systemAudioEnabled: true, microphoneDeviceId: null, captureMode: 'meeting', meetingTargetId: target.id })
+    await fake.native.fallback('Capturing ALL system audio')
+    expect(fake.windows[0].loadFile).toHaveBeenCalledOnce()
+    expect(signal?.aborted).toBe(false)
+    await capture.stop()
+    expect(signal?.aborted).toBe(true)
+  })
   it('marks any microphone failure unavailable without changing mute choice or ending Remote', async () => {
     await vinxaMicrophone.setMicMuted(true)
     const frame = vi.fn(), failure = vi.fn(), notice = vi.fn()
@@ -127,6 +145,31 @@ describe('production capture coordinator', () => {
     fake.discover.mockResolvedValue({ supported: true, candidates: [] })
     await expect(capture.start({ title: 'Ambiguous', microphoneEnabled: false, systemAudioEnabled: true, microphoneDeviceId: null, captureMode: 'meeting' })).rejects.toThrow('Select the meeting app')
     expect(fake.nativeStart).not.toHaveBeenCalled()
+  })
+  it('starts capture while the optional output watcher is preparing and cancels it on abort', async () => {
+    vi.stubEnv('ELECTRON_RENDERER_URL', '')
+    let signal: AbortSignal | undefined
+    vi.mocked(watchWindowsDefaultOutput).mockImplementationOnce((_path, _changed, _failed, abort) => {
+      signal = abort
+      return new Promise(() => {})
+    })
+    const failure = vi.fn(), notice = vi.fn()
+    capture = new RecordingCapture(vi.fn(), vi.fn(), failure, { notice, sourceLost: vi.fn() })
+    await capture.start({ title: 'Cold startup', microphoneEnabled: true, systemAudioEnabled: true, microphoneDeviceId: null })
+    expect(fake.windows.every(window => window.loadFile.mock.calls.length === 1)).toBe(true)
+    expect(failure).not.toHaveBeenCalled()
+    await capture.abort()
+    expect(signal?.aborted).toBe(true)
+  })
+  it('warns without aborting capture when output monitoring times out', async () => {
+    vi.stubEnv('ELECTRON_RENDERER_URL', '')
+    vi.mocked(watchWindowsDefaultOutput).mockRejectedValueOnce(new Error('Windows output monitor startup timed out'))
+    const failure = vi.fn(), notice = vi.fn()
+    capture = new RecordingCapture(vi.fn(), vi.fn(), failure, { notice, sourceLost: vi.fn() })
+    await capture.start({ title: 'Cold startup', microphoneEnabled: true, systemAudioEnabled: true, microphoneDeviceId: null })
+    expect(failure).not.toHaveBeenCalled()
+    expect(notice).toHaveBeenCalledWith(expect.stringContaining('Capture continues'))
+    await capture.stop()
   })
   it('keeps system audio after mic loss, finalizes the lost source, and supports an explicit replacement on the same timeline',async()=>{
     vi.stubEnv('ELECTRON_RENDERER_URL','')

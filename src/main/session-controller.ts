@@ -33,10 +33,10 @@ export class SessionController {
     private readonly clock: () => number = Date.now
   ) {
     this.initial = {
-      state: 'idle', mode: backend.mode, busy: false, consentRequest: 0,
+      state: 'idle', mode: backend.mode, busy: false, captureReady: false, consentRequest: 0,
       config: { title: 'New meeting', microphoneEnabled: true, systemAudioEnabled: true, microphoneDeviceId: null },
       segments: [], sessionId: null, error: null, pauses: [],
-      notice: backend.mode === 'demo' ? 'Written sample only. No audio is captured.' : 'Local recording backend connected.',
+      notice: backend.mode === 'demo' ? 'Written sample only. No audio is captured.' : backend.mode === 'online' ? 'Online recording uses Deepgram. Selected audio leaves this laptop after consent.' : 'Local recording backend connected.',
       levels: { mic: null, system: null }
     }
     this.current = structuredClone(this.initial)
@@ -121,7 +121,7 @@ export class SessionController {
     try {
       await this.saveConsent({
         sessionId, confirmedAtUtc: new Date(this.clock()).toISOString(),
-        statementVersion: consentStatementVersion, mode: this.backend.mode,
+        statementVersion: this.backend.mode === 'online' ? 'deepgram-cloud-v1' : consentStatementVersion, mode: this.backend.mode,
         microphoneEnabled: validated.microphoneEnabled, systemAudioEnabled: validated.systemAudioEnabled,
         announcementCopied: this.announcementCopied
       })
@@ -136,7 +136,8 @@ export class SessionController {
         this.current.voiceSpeakers = []
         this.current.pauses = []
         this.current.levels = { mic: null, system: null }
-        this.current.notice = this.backend.mode === 'demo' ? 'Playing a short written sample. Stop ends the demo session.' : 'Recording locally.'
+        this.current.captureReady = false
+        this.current.notice = this.backend.mode === 'demo' ? 'Playing a short written sample. Stop ends the demo session.' : 'Starting audio devices. Wait for Recording before speaking.'
         this.startedAt = this.clock()
         this.current.startedAtMs = this.startedAt
         this.current.endedAtMs = null
@@ -145,6 +146,11 @@ export class SessionController {
         this.transition('recording')
         try {
           await this.backend.start(validated, sessionId, {
+            captureStarted: () => {
+              if (!this.isCurrent(generation) || !this.hasState('recording')) return
+              this.current.captureReady = true
+              this.publish()
+            },
             speakerAssignments: (updates, speakers) => {
               if (!this.isCurrent(generation)) return
               this.current.speakerAssignments = { ...this.current.speakerAssignments, ...updates }
@@ -184,6 +190,10 @@ export class SessionController {
               void this.enqueue(() => this.backend.stop()).catch(() => undefined)
             }
           }, sessionStartMs)
+          if (this.isCurrent(generation) && this.hasState('recording')) {
+            this.current.captureReady = true
+            this.publish()
+          }
         } catch (error) {
           const message = `The recording backend could not start. ${error instanceof Error ? error.message : ''}`.trim()
           if (this.isCurrent(generation) && !this.hasState('error')) this.fail(message)

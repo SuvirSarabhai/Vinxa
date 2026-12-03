@@ -1,0 +1,388 @@
+VINXA TRANSCRIPTION LATENCY: RESEARCH AND CLAUDE HANDOFF
+Prepared: 2 December 2026, Asia/Calcutta
+
+REQUEST TO CLAUDE
+
+Please inspect the working tree, verify the diagnosis below, and implement one
+coherent, hardware-budgeted live-caption path rather than continuing isolated
+VAD/timeout/queue tweaks. Preserve the current frontend design, consent, audio
+persistence, meeting data, source separation, export, and recording priority.
+The proposed replacement is multilingual tiny for lightweight text-only live
+captions, with small for final transcription after Stop. This replacement is
+NOT IMPLEMENTED by this research task. Validate it on the user's actual laptop
+before claiming the maximum three-second provisional-caption requirement passes.
+
+The user wants code changes but runs installs/downloads, tests, builds and model
+inference themselves. Provide the relevant commands; do not execute those steps
+unless they change that preference. Do not push without an explicit request.
+Read applicable repository instructions and inspect uncommitted work first.
+
+1. ACTUAL HARDWARE: IMPORTANT CORRECTION
+
+Read-only Windows CIM queries on this laptop reported:
+- Intel Core i7-10610U at 1.80 GHz.
+- Four physical CPU cores, eight logical processors.
+- Intel UHD Graphics. No NVIDIA adapter appeared in the queried inventory.
+- Approximately 15.8 GiB usable physical RAM.
+
+This is not the i7-13620H machine described in
+docs/live-speaker-diarization.md and its imported benchmark report. That report
+does not establish live recognition or diarization capacity on this laptop.
+CUDA is not an option on the enumerated Intel GPU. Do not recommend CUDA merely
+because faster-whisper supports it. Vulkan/OpenVINO are possible separate
+experiments, not verified accelerators for this machine or current code path.
+
+2. REQUIREMENTS AND USER-REPORTED SYMPTOMS
+
+- Windows desktop meeting assistant; microphone and system audio are independent.
+- Local/offline speech recognition. Do not introduce cloud transcription silently.
+- English/Hindi code switching and Indian proper names matter: Navya, Suvir,
+  Devansh, Aniket. Hotword hints are not guaranteed recognition or replacements.
+- Provisional words should appear within three seconds; final corrections may
+  arrive later. The user asked for a maximum, not merely a good average.
+- Preserve original audio and account for lost/missing speech explicitly.
+- Existing frontend appearance should be preserved.
+
+Reported behavior across the conversation:
+- Small recognized Hindi/name vocabulary better but fell 10-30 seconds behind.
+- Base initially helped, then sustained speech/two active sources fell behind.
+- Old final queues spilled to disk; Stop sometimes failed with generic transport
+  errors when draining that work exceeded lifecycle deadlines.
+- Recent first recording after app relaunch reportedly lags around a minute and
+  omits much speech. The next recording is reported as about 80% accurate with
+  roughly 3-4 second lag; first words can take five seconds. These are subjective
+  observations, not a controlled WER or render-latency measurement.
+- The latest pasted live transcript begins with entries around 00:51 and omits
+  many lines from the supplied test script. Timestamp position alone does not
+  identify when text was painted or prove whether capture started late.
+- The user clarified these omissions are in the overlay. They also said small
+  refinement and notes/summary do not appear to complete.
+
+3. WORKING TREE AND CURRENT IMPLEMENTATION
+
+Workspace: D:\Python Workspace\Vinxa
+Repository: https://github.com/SuvirSarabhai/Vinxa.git
+HEAD inspected during research: 5c524ed, merged main PR #10.
+There are substantial uncommitted integration/startup fixes. They must be
+included in any handoff or review; HEAD alone does not describe this checkout.
+
+Stack:
+- Electron, React, TypeScript, Zod, better-sqlite3.
+- Hidden Chromium capture pages and AudioWorklet; authenticated localhost
+  WebSocket transport to Python.
+- faster-whisper/CTranslate2; Silero ONNX VAD.
+- Separate mono 16 kHz signed 16-bit microphone/system WAVs.
+- Optional separate CPU speaker-attribution process (Sherpa ONNX CAM++).
+- Ollama local notes, grounded decisions/actions and Ask Vinxa.
+
+Previously inspected versions: Python 3.11.9, Node 24.15.0, pnpm 11.25.0,
+faster-whisper 1.2.1, CTranslate2 4.9.1, NumPy 2.4.6, ONNX Runtime 1.32.0,
+websockets 16.1.1. Verify before making version-specific changes.
+
+Saved speech settings:
+  language: hinglish (internal en-hi)
+  model: base
+  hotwords: Navya, Suvir, Aniket
+  vadThreshold: 0.5
+  vadRelease: 0.35
+  twoStage: defaults true when absent from the older saved JSON
+
+Live settings in source:
+- Multilingual base, CPU INT8, four threads, beam 1.
+- One-second update interval; early first hypothesis can be requested at 0.6 s.
+- Six-second live windows, 20-second ring buffer, 0.3-second overlap.
+- A shared inference worker alternates the two sources.
+- word_timestamps=True on every transcribe_samples call.
+- Word-alignment results feed LocalAgreement and timestamp-based commitment.
+- Hinglish restricts language selection to English/Hindi, with language-head
+  selection during multilingual segment decoding.
+- Custom live_encoder_context wrappers reduce trailing encoder padding and
+  collect encode/decode/alignment timings. This is an experimental accuracy
+  tradeoff; a smaller padded context is not equivalent to a native streaming model.
+- Recent two-stage queue policy keeps one newest waiting snapshot per source,
+  plus the in-flight work, and delegates missed history to saved-WAV refinement.
+  This bounds backlog by sacrificing live coverage under overload.
+
+After Stop:
+- Small, CPU INT8, four threads, beam 1.
+- Original-offset Silero speech regions; six-second cores with up to 0.3 s context
+  per side, decoded sequentially for mic and system.
+- Timestamp, repetition, script, empty-region and omission checks can reject
+  replacement. Flagged output retains live text and blocks automatic notes until
+  Retry refinement or explicit Use live transcript.
+- Successful replacement is transactional and precedes note generation.
+- Refinement cancellation currently restarts from the beginning later; repeated
+  starts/relaunches can indefinitely postpone completion of a long meeting.
+
+Saved notes settings inspected: Ollama, llama3:latest, cloud disabled, 6000
+characters per chunk, 300-second timeout; new notesLanguage defaults English.
+Ollama was installed and its Llama manifest existed, but its API was unreachable
+at an earlier setup check. Do not assume that remains its current runtime state.
+Vinxa calls 127.0.0.1:11434; an interactive `ollama run` session is unnecessary.
+
+4. EVIDENCE: DO NOT CONFUSE THESE WITH CURRENT BENCHMARKS
+
+A user-provided incomplete diagnostic run earlier in the conversation showed:
+- Mic inference median 2844 ms, p95 3193 ms, maximum 5037 ms.
+- Provisional segment-end to main receipt median 3286 ms, p95 3491 ms.
+- Inference completion to main receipt median 4 ms, p95 8 ms.
+- Capture frame age at main median 212 ms, p95 219 ms.
+- Some JSON files were incomplete; report explicitly said target NOT VERIFIED.
+This was not a controlled current-base measurement, did not measure each word's
+first paint, and omitted missing words. It suggests inference rather than IPC
+was the dominant cost in that run, but does not prove the current bottleneck.
+
+An earlier whole-WAV small/beam-5 comparison took about 322 seconds for an
+88-second two-source meeting. Mic RTF was around 2.94; system around 0.67. Mic
+output degraded badly and had invalid end times. That trial is a different
+decoder/window setup from today's beam-1 refinement; do not quote it as current
+small performance or certified accuracy.
+
+Recent read-only DB inspection found completed newest meetings with pending
+refinement, and an older meeting with running small refinement. Some jobs had
+been paused for a new recording/shutdown. This establishes queued work, not that
+every job is hung. No original audio was listened to during this research.
+
+Latest user-run checks reported 320 Python tests passing, a successful desktop
+build, and TypeScript results of 372 passed, one failed, four skipped. The last
+failure was progress validation hidden inside optional callback evaluation:
+  progress?.(progressSchema.parse(event))
+The source now validates before optional notification and tests both listener
+cases. That final fix has not been confirmed by a user rerun in this chat.
+Unit-test success does not establish real audio latency, accuracy or warmup.
+
+5. WHY QUEUE TWEAKS HAVEN'T ESTABLISHED A FIX
+
+Working hypothesis, not a completed profile: repeated overlapping Whisper
+encoding/decoding plus word alignment for two sources exceeds sustained compute
+capacity under some conditions on this four-core laptop. Optional live speaker
+inference and background model startup can add contention.
+
+For one shared serial inference worker, offered utilization is approximately
+  U = sum_over_active_sources(mean_wall_time_per_decode / update_period).
+This uses the scheduling interval, not merely the length of the audio window.
+For example, two sources each taking 1.5 seconds per requested one-second update
+offer U=3; this is illustrative, not a measured value on the current build.
+No queue can make that workload execute within one second. A FIFO accumulates
+delay. Replacing old jobs keeps age bounded but omits live speech. Small after
+Stop cannot reduce the live model's compute demand.
+
+Cold startup and steady-state overload are separate problems and need separate
+measurements. Model timestamps are positions in audio, not render timestamps.
+Hindi/English language/script behavior and name recognition are accuracy issues;
+lower VAD thresholds cannot create missing inference capacity.
+
+6. RESEARCH: PRIMARY SOURCES AND LIMITS
+
+A. Meetily, official repository documentation:
+https://github.com/Zackriya-Solutions/meetily
+https://github.com/Zackriya-Solutions/meetily/blob/main/README.md
+Documents local Whisper/Parakeet, later enhancement of saved recordings, and
+platform/build-dependent acceleration. Windows packages use Vulkan; CUDA needs
+a suitable NVIDIA source build. Its claimed performance is not evidence for
+Vinxa on this hardware. Its full processing implementation was not audited in
+this research; do not present README statements as measured architecture parity.
+
+B. WhisperLiveKit, official project:
+https://github.com/QuentinFuxa/WhisperLiveKit
+Documents LocalAgreement and AlignAtt/SimulStreaming policies, VAD, warmup and
+compute-aware pacing. It also documents an experimental/new causal Qwen path;
+the described causal operating point is English-only. Do not treat that as an
+established CPU Hinglish replacement. Library support does not guarantee latency
+on this laptop.
+
+C. whisper.cpp, official project and live example:
+https://github.com/ggml-org/whisper.cpp
+https://github.com/ggml-org/whisper.cpp/tree/master/examples/stream
+Supports CPU, quantization, Vulkan and OpenVINO. Its sample streaming example is
+explicitly described as naive. A library switch alone is not a three-second
+guarantee; compare the same model, language, inputs and timing policy first.
+
+D. WhisperX, official project:
+https://github.com/m-bain/whisperX
+Separates recognition and alignment/diarization stages. Useful as a reference
+for doing precise timing after recognition, not evidence of CPU live latency.
+
+E. Turning Whisper into Real-Time Transcription System, 2023:
+https://aclanthology.org/2023.ijcnlp-demo.3/
+https://arxiv.org/abs/2307.14743
+Uses LocalAgreement and self-adaptive latency; reports 3.3-second latency in its
+evaluation. That result is not a hard worst-case promise for this CPU and two
+sources. The implementation explicitly distinguishes compute-aware simulation
+from computationally-unaware lower-bound timing:
+https://github.com/ufal/whisper_streaming
+
+F. Simul-Whisper, INTERSPEECH 2024:
+https://arxiv.org/abs/2406.10052
+Uses cross-attention for streaming and addresses words truncated at chunk
+boundaries. Supports the need for principled boundary handling instead of
+arbitrary slicing. Its accuracy/latency results cannot be transferred directly
+to Vinxa's code or Hinglish recordings.
+
+G. SimulStreaming / CUNI IWSLT 2025:
+https://arxiv.org/abs/2506.17077
+https://github.com/ufal/SimulStreaming
+Uses AlignAtt and improved context handling. The official README recommends
+GPU hardware for its best-performing configuration and says CPU real-time is
+too slow for that configuration. It is not a drop-in CPU fix here.
+
+H. WhisperFlow, updated 2025 paper:
+https://arxiv.org/abs/2412.11272
+Studies redundant computation and reuses decoding work, plus CPU/GPU pipelining.
+Its low-latency numbers were obtained on ARM systems with GPU resources. They
+do not establish performance on an Intel UHD Windows machine.
+
+I. Model/backend facts:
+https://github.com/openai/whisper#available-models-and-languages
+https://github.com/SYSTRAN/faster-whisper
+Multilingual tiny is 39M parameters, base 74M, small 244M. Relative speed claims
+depend on hardware. Faster-whisper supports INT8 CPU, but its official CPU
+comparison uses a different eight-thread i7-12700K and offline audio; it is not
+a live dual-stream benchmark for this laptop.
+
+https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
+The model card lists 25 European languages, excluding Hindi. Do not replace
+Whisper with that checkpoint while claiming Hinglish support is preserved.
+
+7. ONE RECOMMENDED IMPLEMENTATION: A CPU DRAFT PATH PLUS OFFLINE FINALIZATION
+
+Keep the two-stage product concept, but replace the expensive live path with a
+dedicated, lightweight, TEXT-ONLY caption path. First candidate: multilingual
+tiny with faster-whisper/CTranslate2 INT8, beam 1, four CPU threads. It is a
+candidate needing measurement, not an already-proven final solution.
+
+Critical differences from merely selecting a smaller model:
+1) No per-update forced word alignment in live decoding: word_timestamps=False.
+   Live segment timing can use honest source/window/segment bounds and must be
+   explicitly approximate. Never manufacture per-word timestamps to satisfy the
+   old Word/LocalAgreement contract. Keep exact alignment for final processing.
+2) A long-lived, warmed caption engine with coherent rolling context and bounded
+   text revision. Prefer supported backend behavior over another private-method
+   padding patch until a paired speed/accuracy experiment justifies that patch.
+   Do not lose a turn's onset or fabricate a final sentence at a window edge.
+3) One hardware-budgeted scheduler for both sources, with one pending latest
+   draft per source and bounded context. Report offered compute and live coverage.
+   Coalescing is not proof of complete transcription. Compare 1 s and 1.5 s update
+   cadences, retaining the maximum-three-second requirement as a separate gate.
+4) Defer speaker embeddings/identity inference and all LLM generation while
+   validating the fast path on this laptop. Keep immediate You/Remote labels;
+   apply detailed attribution afterward. Expose this as a CPU live profile,
+   without redesigning the UI or silently removing saved speaker functionality.
+5) Preserve separate original WAVs independently of caption scheduling. Run small
+   afterward for accurate transcript/timestamps and then notes. Preserve original
+   drafts and user edits. Add resumable per-window refinement with a persisted
+   cursor/config/audio identity so repeated sessions do not redo an entire file.
+   Never publish a half-finished refined transcript as complete.
+6) Keep Hinglish as a tested mode. Provide fixed English for the separate
+   English-speech-with-Indian-names test, without automatically changing the
+   user's language setting. Actual Hindi/English code switching must be tested
+   separately. Do not promise tiny will match small's name/Hindi accuracy.
+
+This is NOT one more timeout increase or dropping speech to make a chart look
+fast. It reduces work on the critical path and explicitly separates approximate
+live captions from a complete final transcription pass.
+
+Current code supports tiny.en but NOT multilingual tiny throughout. Add tiny
+consistently to engine validation, shared model schemas/settings, runtime cache
+discovery, server validation, packaging and UI selection. Do not use tiny.en for
+Hindi. Do not only edit an environment variable and claim the backend supports it.
+
+If text-only tiny still fails the measured two-source/quality gates, declare
+the requested local workload unsupported on this hardware. The remaining choices
+are a separately benchmarked genuinely streaming multilingual model/backend,
+faster hardware, or explicitly consented remote transcription. Do not silently
+enable cloud services or promise another VAD adjustment will solve throughput.
+
+8. FIRST EXPERIMENT AND ACCEPTANCE GATES
+
+Create a read-only replay comparison before replacing production behavior:
+A. Current base + word alignment, current scheduler.
+B. Base text-only, same audio/cadence, to isolate alignment cost.
+C. Multilingual tiny text-only, same audio/cadence.
+Change one factor at a time. Add speaker inference only after the caption path
+passes. Do not run candidates concurrently, and keep cold/warm tests separate.
+
+Use the same paced/reference audio: mic-only, system-only, both active, crosstalk,
+English with Indian names, and real Hinglish. Include names, quantities, dates,
+negations, pause/resume, first speech immediately after capture-ready, long
+continuous speech and silence. A 60-second screening test can eliminate an
+over-budget option; passing it is not acceptance. Use at least 10-15 minute runs,
+both cold launch and subsequent session. Record AC/battery and background load.
+
+Measure:
+- Capture-ready delay separately from caption delay.
+- Decode wall time, encode/decode/alignment breakdown, queue wait and queue age,
+  coalesced/uncovered source intervals, and each worker's CPU/memory.
+- Actual first word/segment render acknowledgement against reference-audio time;
+  main-process receipt and model-aligned timestamps alone are insufficient.
+- Median, p95, maximum, and count above 3000 ms. A strict maximum fails on any
+  measured word above 3000 ms. Missing/unrecognized words must be counted as
+  missing/failures, not excluded so the remaining captions look fast.
+- WER plus name, number, date and negation error counts. Normalize scripts
+  deliberately for Hinglish; state the normalization and preserve raw output.
+- Model warmup failure, Stop completion, resumable small progress, and notes
+  transitions when Ollama is available, unavailable or cancelled for recording.
+
+For sustained capacity, sum measured mean decode cost divided by update period
+across active sources. U < 1 is necessary but does not guarantee maximum latency.
+Prefer substantial headroom (e.g. U <= 0.6 as an engineering margin, not a paper
+result), and gate latency with actual tails. Final small accuracy and processing
+time need their own measurements. Never claim small can restore audio that was
+not captured, or that refinement automatically corrects every name.
+
+9. RELEVANT VINXA FILES
+
+Capture/authorization/timing:
+  src/main/audio/recording-capture.ts
+  src/renderer/capture/capture.ts
+  src/renderer/capture/worklet.ts
+  src/main/recording-speech-bridge.ts
+  src/main/session-controller.ts
+  src/main/audio/spool.ts
+
+Speech runtime/model/cost:
+  src/main/speech-service.ts
+  src/main/speech-backend.ts
+  src/main/sidecar-manager.ts
+  src/shared/schemas.ts
+  src/shared/phase5.ts
+  sidecar/engine.py
+  sidecar/live_encoder.py
+  sidecar/language_policy.py
+  sidecar/streaming.py
+  sidecar/scheduling.py
+  sidecar/vad.py
+  sidecar/server.py
+  sidecar/package_runtime.py
+
+After Stop and notes:
+  src/main/persistent-recording-backend.ts
+  src/main/refinement.ts
+  src/main/refinement-worker.ts
+  sidecar/refine_recording.py
+  sidecar/refinement.py
+  src/main/insights/meeting-notes.ts
+  src/main/insights/queue.ts
+  src/main/insights/ollama.ts
+  src/main/diarization/backend.ts
+  src/main/diarization/worker.ts
+
+Diagnostics/manual comparison:
+  src/main/speech-diagnostics.ts
+  sidecar/diagnostics.py
+  scripts/report-transcript-latency.cjs
+  harness/refine_trial.py
+  docs/two-model-workflow.md
+  docs/local-integration-2026-12-02.md
+
+10. OUTPUT EXPECTED FROM CLAUDE
+
+Return a measured capacity diagnosis or a runnable read-only comparison harness
+with user-run commands; a concrete implementation of the accepted lightweight
+live path; the exact files changed; focused lifecycle/coverage regression tests;
+and a clear list of unverified hardware/accuracy claims. Keep current profile
+data safe and preserve pending jobs. Do not add repeated arbitrary queue/time
+limits while presenting deliberate omissions as a completed performance fix.
+
+This research session changed documentation only. No new model, backend,
+dependency installation, benchmark, test, build or inference was executed.

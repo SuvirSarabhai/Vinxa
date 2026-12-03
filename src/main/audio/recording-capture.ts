@@ -33,6 +33,7 @@ interface Source {
 interface Run {
   sources: Source[]; partition: Electron.Session; ready: ReturnType<typeof deferred>
   done: ReturnType<typeof deferred>; monitor?: WindowsOutputMonitor
+  monitorAbort?: AbortController
   stopping: boolean; cleaned: boolean; error?: string
   startupTimer?: ReturnType<typeof setTimeout>; stopTimer?: ReturnType<typeof setTimeout>
   stoppingPromise?: Promise<void>
@@ -226,10 +227,18 @@ export class RecordingCapture {
       if (names.includes('system') && !target) {
         const script = app.isPackaged ? join(process.resourcesPath, 'audio/default-output.ps1')
           : join(__dirname, '../../resources/audio/default-output.ps1')
-        run.monitor = await watchWindowsDefaultOutput(script,
+        run.monitorAbort = new AbortController()
+        // Endpoint-change observation is advisory. PowerShell cold compilation
+        // must not gate WASAPI acquisition or discard the meeting's first words.
+        void watchWindowsDefaultOutput(script,
           () => this.recovery ? void recoverOutput('Windows default output changed. Reconnecting all-system audio.') : this.fail(run, 'Windows default output changed. Start a new session on the new output.'),
-          () => this.recovery?this.recovery.notice('Windows output monitoring stopped. Check your output device; Pause and Resume to reconnect.'):this.fail(run, 'Windows output monitoring stopped. Start a new session.'))
-        if (run.cleaned) { await run.monitor.stop(); throw new Error('Capture startup was cancelled.') }
+          () => { if (!run.cleaned) this.recovery?.notice('Output-device change monitoring stopped. Capture continues; Pause and Resume if you change output devices.') },
+          run.monitorAbort.signal).then(async monitor => {
+            if (run.cleaned) await monitor.stop()
+            else run.monitor = monitor
+          }).catch(() => {
+            if (!run.cleaned) this.recovery?.notice('Output-device change monitoring is unavailable. Capture continues; Pause and Resume if you change output devices.')
+          })
       }
       run.startupTimer = setTimeout(() => {
         const mic = run.sources.find(source => source.name === 'mic' && !source.ready && !source.finished)
@@ -247,11 +256,19 @@ export class RecordingCapture {
           ? source.window.loadURL(`${process.env.ELECTRON_RENDERER_URL}/capture/index.html?${new URLSearchParams(query)}`)
           : source.window.loadFile(join(__dirname, '../renderer/capture/index.html'), { query })
       }
-      const watchFallbackOutput = async (): Promise<void> => {
+      const watchFallbackOutput = (): void => {
         const script = app.isPackaged ? join(process.resourcesPath, 'audio/default-output.ps1') : join(__dirname, '../../resources/audio/default-output.ps1')
-        run.monitor = await watchWindowsDefaultOutput(script, () => { void recoverOutput('Windows default output changed. Reconnecting all-system audio.') },
-          () => this.recovery?.notice('Windows output monitoring stopped. Pause and Resume to reconnect.'))
-        if (run.stopping || run.cleaned) await run.monitor.stop()
+        run.monitorAbort?.abort()
+        const controller = new AbortController()
+        run.monitorAbort = controller
+        void watchWindowsDefaultOutput(script, () => { void recoverOutput('Windows default output changed. Reconnecting all-system audio.') },
+          () => { if (!run.cleaned) this.recovery?.notice('Windows output monitoring stopped. Pause and Resume to reconnect.') }, controller.signal)
+          .then(async monitor => {
+            if (run.stopping || run.cleaned || controller.signal.aborted) await monitor.stop()
+            else run.monitor = monitor
+          }).catch(() => {
+            if (!run.cleaned && !controller.signal.aborted) this.recovery?.notice('Output-device change monitoring is unavailable. Capture continues; Pause and Resume if you change output devices.')
+          })
       }
       const recoverOutput = async (message: string): Promise<void> => {
         if (run.stopping || run.cleaned || run.outputRecovering || run.nativeSystem) return
@@ -420,6 +437,7 @@ export class RecordingCapture {
     run.micOff?.(); run.micCheckOff?.(); run.micCheck?.(false)
     run.micAcks?.forEach(ack => ack.resolve())
     run.fallbackReady?.reject(new Error('Capture stopped.'))
+    run.monitorAbort?.abort()
     clearTimeout(run.startupTimer); clearTimeout(run.stopTimer)
     for (const source of run.sources) if (!source.window.isDestroyed()) source.window.destroy()
     for (const channel of [ipcChannels.captureClock, ipcChannels.captureReady, ipcChannels.captureFrame, ipcChannels.captureFinished,

@@ -22,7 +22,14 @@ export const meetingSchema = z.object({
 }).strict()
 export type Meeting = z.infer<typeof meetingSchema>
 export const actionItemSchema = meetingInsightsSchema.shape.actionItems.element.extend({ id: z.string().uuid() })
-export const refinementStatusSchema = z.object({ status: z.enum(['pending', 'running', 'completed', 'failed', 'skipped']), message: z.string() })
+const refinementCandidateSourceSchema = z.object({
+  status: z.enum(['completed', 'needs_review', 'silent_or_empty']),
+  warnings: z.array(z.string().max(1000)).max(100),
+  segments: z.array(z.object({ text: z.string().max(10000), start_ms: timestamp, end_ms: timestamp })).max(50000)
+})
+export const refinementCandidateSchema = z.object({ mic: refinementCandidateSourceSchema.optional(), system: refinementCandidateSourceSchema.optional() })
+export const refinementStatusSchema = z.object({ status: z.enum(['pending', 'running', 'completed', 'failed', 'skipped']), message: z.string(),
+  candidate: refinementCandidateSchema.optional() })
 export const meetingDetailSchema = z.object({
   meeting: meetingSchema, transcript: z.array(transcriptSegmentSchema),
   insights: meetingInsightsSchema.nullable(), actions: z.array(actionItemSchema),
@@ -56,7 +63,7 @@ export const settingsUpdateSchema = notesSettingsSchema.extend({
 })
 export const meetingCommandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('diarization'), id: meetingIdSchema, command: speakerCommandSchema }).strict(),
-  z.object({ type: z.literal('refinement'), id: meetingIdSchema, action: z.enum(['retry', 'use-live']) }).strict(),
+  z.object({ type: z.literal('refinement'), id: meetingIdSchema, action: z.enum(['start', 'retry', 'use-live', 'apply-reviewed']) }).strict(),
   z.object({ type: z.literal('rename'), id: meetingIdSchema, title }).strict(),
   z.object({ type: z.literal('speaker'), id: meetingIdSchema, source: audioSourceSchema, name: title }).strict(),
   z.object({ type: z.literal('action'), id: meetingIdSchema, actionId: z.string().uuid(), status: z.enum(['pending', 'done']) }).strict(),

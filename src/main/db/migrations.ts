@@ -209,6 +209,26 @@ export const migrations = [{
       config TEXT NOT NULL, message TEXT NOT NULL, originalTranscript TEXT, result TEXT
     );
   `
+}, {
+  version: 9,
+  sql: `
+    CREATE TABLE refinement_chunks (
+      meetingId TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+      source TEXT NOT NULL CHECK(source IN ('mic','system')),
+      key TEXT NOT NULL, value TEXT NOT NULL,
+      PRIMARY KEY(meetingId, source, key)
+    );
+    CREATE TABLE postprocess_chunks (
+      meetingId TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+      stage TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
+      PRIMARY KEY(meetingId, stage, key)
+    );
+    CREATE TABLE postprocess_stages (
+      meetingId TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+      stage TEXT NOT NULL, status TEXT NOT NULL, message TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY(meetingId, stage)
+    );
+  `
 }]
 
 export function migrate(db: Database.Database): void {

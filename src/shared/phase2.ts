@@ -5,7 +5,7 @@ import { meetingAudioStatusSchema, type MeetingAudioDiscovery, type MeetingTarge
 import { microphoneStateSchema } from './microphone'
 import type { RecordingConfig, RecordingState, TranscriptSegment, AudioSourceName, AudioFrameMetadata } from './contracts'
 
-export const recordingEngineSchema = z.object({ ready: z.boolean(), message: z.string() }).strict()
+export const recordingEngineSchema = z.object({ ready: z.boolean(), message: z.string(), captureWhilePreparing: z.boolean().optional() }).strict()
 export type RecordingEngine = z.infer<typeof recordingEngineSchema>
 
 export const phase2Channels = {
@@ -53,8 +53,9 @@ export const pauseGapSchema = z.object({
 
 export const sessionSnapshotSchema = z.object({
   state: recordingStateSchema,
-  mode: z.enum(['demo', 'local']),
+  mode: z.enum(['demo', 'local', 'online']),
   busy: z.boolean(),
+  captureReady: z.boolean().optional(),
   consentRequest: z.number().int().nonnegative(),
   config: recordingConfigSchema,
   segments: z.array(transcriptSegmentSchema),
@@ -100,6 +101,7 @@ export interface Phase2Api {
 }
 
 export interface BackendEvents {
+  captureStarted?(): void
   speakerAssignments?(updates: Record<string, Attribution>, speakers: z.infer<typeof speakerViewSchema>[]): void
   audioFrame?(source: AudioSourceName, pcm: Uint8Array, metadata: AudioFrameMetadata): Promise<void>
   sourceEnded?(source: AudioSourceName, padding: number): Promise<void>
@@ -112,7 +114,7 @@ export interface BackendEvents {
 }
 
 export interface RecordingBackend {
-  mode: 'demo' | 'local'
+  mode: 'demo' | 'local' | 'online'
   start(config: RecordingConfig, sessionId: string, events: BackendEvents, sessionStartMs?: number): Promise<void>
   pause(): Promise<void>
   resume(): Promise<void>
@@ -131,8 +133,10 @@ export interface ConsentRecord {
   sessionId: string
   confirmedAtUtc: string
   statementVersion: string
-  mode: 'demo' | 'local'
+  mode: 'demo' | 'local' | 'online'
   microphoneEnabled: boolean
   systemAudioEnabled: boolean
   announcementCopied: boolean
 }
+
+export const onlineAnnouncement = 'I would like to use Vinxa to record this meeting and send the selected microphone and meeting audio to Deepgram for cloud transcription and speaker labeling. Recordings and transcripts are also saved on this laptop. Please confirm your consent.'

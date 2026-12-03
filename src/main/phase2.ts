@@ -1,10 +1,12 @@
+import { SpeechConnection } from './speech-connection'
+import { createDeepgramBackend } from './deepgram-backend'
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, screen } from 'electron'
 import type { Tray } from 'electron'
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import {
-  announcement, defaultHotkeys, demoAnnouncement, hotkeysSchema,
+  announcement, onlineAnnouncement, defaultHotkeys, demoAnnouncement, hotkeysSchema,
   overlayDragSchema, phase2Channels, phase2CommandSchema
 } from '../shared/phase2'
 import type { Hotkeys, Phase2Command, Phase2Snapshot, RecordingBackend, RecordingEngine } from '../shared/phase2'
@@ -40,7 +42,7 @@ export function installPhase2(
   tray: Tray,
   openLibrary: () => void,
   store?: MeetingStore,
-  backend: RecordingBackend = process.env.VINXA_BACKEND === 'demo' ? createDemoBackend() : createSpeechBackend(library)
+  backend: RecordingBackend = process.env.VINXA_BACKEND === 'demo' ? createDemoBackend() : new SpeechConnection(app.getPath('userData')).mode === 'online' ? createDeepgramBackend() : createSpeechBackend(library)
 ): () => Promise<void> {
   let overlay: BrowserWindow | undefined
   let setup: BrowserWindow | undefined
@@ -76,7 +78,8 @@ export function installPhase2(
   const meetings = store ? installMeetings(library, backend, store, id => controller.forgetDeletedMeeting(id)) : undefined
   const controller: SessionController = new SessionController(meetings?.backend ?? backend, record => saveConsent(userData, record))
   const phase5 = store && meetings ? installPhase5({ store, controller, library,
-    openLibrary, requestStart: () => run({ type: 'start' }), changed: meetings.changed, exclusive: meetings.exclusive }) : undefined
+    openLibrary, requestStart: () => run({ type: 'start' }), changed: meetings.changed, exclusive: meetings.exclusive,
+    runBackground: operation => meetings.runBackground(operation) }) : undefined
   const shortcuts = new ShortcutBindings(globalShortcut, (action) => {
     const commands: Record<keyof Hotkeys, Phase2Command> = {
       start: { type: 'start' }, pause: { type: 'pause-resume' }, stop: { type: 'stop' }
@@ -125,13 +128,13 @@ export function installPhase2(
       }
       if (!window.webContents.isDestroyed()) window.webContents.send(phase2Channels.changed, value)
     }
-    const nextMenuStatus = JSON.stringify([ready, engine.ready, value.busy, value.state, value.microphone])
+    const nextMenuStatus = JSON.stringify([ready, engine.ready, engine.captureWhilePreparing, value.busy, value.state, value.microphone])
     if (menuStatus === nextMenuStatus) return
     menuStatus = nextMenuStatus
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: value.microphone?.micMuted || value.microphone?.blocked ? 'Unmute Vinxa Microphone' : 'Mute Vinxa Microphone',
         click: () => run({ type: 'toggle-microphone-mute' }) },
-      { label: 'Start', enabled: ready && engine.ready && !value.busy && ['idle', 'completed', 'error'].includes(value.state), click: () => run({ type: 'start' }) },
+      { label: 'Start', enabled: ready && (engine.ready || !!engine.captureWhilePreparing) && !value.busy && ['idle', 'completed', 'error'].includes(value.state), click: () => run({ type: 'start' }) },
       { label: value.state === 'paused' ? 'Resume' : 'Pause', enabled: active && !value.busy, click: () => run({ type: 'pause-resume' }) },
       { label: 'Stop', enabled: ready && (active || value.state === 'awaiting-consent'), click: () => run({ type: 'stop' }) },
       { label: 'Bookmark moment (Ctrl+Alt+B)', enabled: Boolean(phase5) && value.state === 'recording' && !value.busy, click: bookmark },
@@ -297,12 +300,12 @@ export function installPhase2(
         case 'ack-mic-disclosure':
           store?.setSetting('aud01-disclosure-seen', 'true'); microphoneDisclosure = false; break
         case 'start':
-          if (!engine.ready) throw new Error(engine.message)
+          if (!engine.ready && !engine.captureWhilePreparing) throw new Error(engine.message)
           if (controller.requestStart()) showSetup()
           else if (['recording', 'paused'].includes(controller.snapshot().state)) showOverlay()
           break
         case 'confirm':
-          if (!engine.ready) throw new Error(engine.message)
+          if (!engine.ready && !engine.captureWhilePreparing) throw new Error(engine.message)
           await controller.confirm(command.config, command.consent)
           if (disposed) return
           if (['recording', 'paused'].includes(controller.snapshot().state)) { setup?.close(); showOverlay() }
@@ -328,7 +331,7 @@ export function installPhase2(
             .map((segment) => `${segment.source === 'mic' ? 'You' : 'Remote'}: ${segment.text}`).join('\n'))
           break
         case 'copy-announcement':
-          clipboard.writeText(backend.mode === 'demo' ? demoAnnouncement : announcement)
+          clipboard.writeText(backend.mode === 'demo' ? demoAnnouncement : backend.mode === 'online' ? onlineAnnouncement : announcement)
           controller.markAnnouncementCopied()
           break
         case 'hotkeys': await saveHotkeys(command.value); break
@@ -449,6 +452,7 @@ export function installPhase2(
       ipcMain.removeHandler(phase2Channels.command)
       ipcMain.removeHandler(phase2Channels.snapshot)
       ipcMain.removeListener(phase2Channels.overlayDrag, onOverlayDrag)
+      meetings?.beginShutdown()
       await phase5?.close()
       await meetings?.close()
     }
