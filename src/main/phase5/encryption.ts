@@ -22,7 +22,7 @@ export async function encryptionStatus(root: string): Promise<string> {
 $missing=@($items|Where-Object {-not ($_.Attributes -band [IO.FileAttributes]::Encrypted)}).Count
 if($missing -eq 0){'verified'}else{'unprotected'}
 `, { VINXA_EFS_ROOT: root })
-    return result === 'verified' ? 'Windows EFS verified for the profile and its current files. Exported copies are outside this protection.' : 'Profile is not fully EFS encrypted.'
+    return result === 'verified' ? 'Windows EFS verified for the profile and its current files. Custom recording folders and exported copies require their own protection.' : 'Profile is not fully EFS encrypted.'
   } catch { return 'EFS status could not be verified. No encryption claim is made.' }
 }
 /** Runs before SQLite, speech and capture open any profile files. */

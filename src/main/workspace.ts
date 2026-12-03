@@ -70,9 +70,17 @@ export class WorkspaceService {
     for(const entry of await readdir(root)){
       const bytes=await size(join(root,entry),skipped)
       if(entry==='meetings')audioBytes+=bytes
+      else if(/^meetings\.sqlite3\.before-v\d+\.bak$/.test(entry))backupBytes+=bytes
       else if(entry.startsWith('meetings.sqlite3'))databaseBytes+=bytes
       else if(entry==='backups')backupBytes+=bytes
       else otherBytes+=bytes
+    }
+    for(const meeting of this.store.list().meetings){
+      const paths=[meeting.microphoneAudioPath,meeting.systemAudioPath]
+      if(paths.some(path=>path&&!inside(root,path))){
+        const files=await managedFiles(root,meeting.id,paths)
+        for(const file of files.files)if(!inside(root,file))audioBytes+=(await lstat(file)).size
+      }
     }
     let modelBytes=0
     const roots=[join(process.env.LOCALAPPDATA??root,'Vinxa','models'),join(process.resourcesPath??root,'models'),process.env.OLLAMA_MODELS||join(homedir(),'.ollama','models')]
@@ -196,7 +204,7 @@ export class WorkspaceService {
     if(command.action==='reset'){
       const confirm=await dialog.showMessageBox(this.window,{type:'warning',message:'Reset all Vinxa meeting data and settings?',detail:'This removes meetings, transcripts, notes, credentials, consent records and backups from this profile on next launch. Exported copies remain. This cannot be undone.',buttons:['Cancel','Reset on next launch'],defaultId:0,cancelId:0})
       if(confirm.response!==1)return {message:'Reset cancelled.'}
-      await requestProfileReset(this.store.userData);return {message:'Reset scheduled. Quit from the tray, then reopen. No files are removed while this session is open.'}
+      await requestProfileReset(this.store.userData,this.store.list().meetings.map(meeting=>({id:meeting.id,paths:[meeting.microphoneAudioPath,meeting.systemAudioPath]})));return {message:'Reset scheduled. Quit from the tray, then reopen. Managed audio in custom recording folders is included. No files are removed while this session is open.'}
     }
     throw new Error('Unknown workspace operation.')
   }

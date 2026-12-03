@@ -1,3 +1,4 @@
+import { confirmWithConsent } from './consent-test-helper'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SessionController } from './session-controller'
 import { RecordingSpeechBridge } from './recording-speech-bridge'
@@ -98,7 +99,7 @@ describe('speech backend with the real session controller and recording bridge',
     expect(fake.captures).toHaveLength(0)
     test.controller.requestStart()
     expect(fake.captures).toHaveLength(0)
-    await test.controller.confirm(config, true)
+    await confirmWithConsent(test.controller, config)
     expect(test.consent).toHaveBeenCalledOnce()
     expect(fake.captures[0].start).toHaveBeenCalledWith(config, expect.any(Number))
     expect(test.manager.sendFrame).toHaveBeenCalledOnce()
@@ -115,7 +116,7 @@ describe('speech backend with the real session controller and recording bridge',
 
   it('removes unfinished provisional rows at Stop while retaining received finals', async () => {
     const test = setup()
-    test.controller.requestStart(); await test.controller.confirm(config, true)
+    test.controller.requestStart(); await confirmWithConsent(test.controller, config)
     const id = test.controller.snapshot().sessionId!
     const segment = { meetingId: id, source: 'mic' as const, speakerId: null, startMs: 0, endMs: 500 }
     test.emit({ type: 'transcript', segment: { ...segment, id: 'final', text: 'Saved words', isFinal: true } })
@@ -130,7 +131,7 @@ describe('speech backend with the real session controller and recording bridge',
   it('releases devices before pausing and authorizes the first frame produced during resume', async () => {
     const test = setup()
     test.controller.requestStart()
-    await test.controller.confirm(config, true)
+    await confirmWithConsent(test.controller, config)
     await test.controller.pauseResume()
     expect(test.controller.snapshot().state).toBe('paused')
     expect(fake.captures[0].stop).toHaveBeenCalledOnce()
@@ -146,7 +147,7 @@ describe('speech backend with the real session controller and recording bridge',
   it('removes failed-generation provisional text while keeping final text', async () => {
     const test = setup()
     test.controller.requestStart()
-    await test.controller.confirm(config, true)
+    await confirmWithConsent(test.controller, config)
     const id = test.controller.snapshot().sessionId!
     const segment = { id: 'done', meetingId: id, source: 'mic' as const, speakerId: null, text: 'Committed', startMs: 0, endMs: 300, isFinal: true }
     test.emit({ type: 'transcript', segment })
@@ -160,7 +161,7 @@ describe('speech backend with the real session controller and recording bridge',
   it('keeps the same microphone session authorized through five pause/resume cycles', async () => {
     const test = setup()
     test.controller.requestStart()
-    await test.controller.confirm(config, true)
+    await confirmWithConsent(test.controller, config)
     const id = test.controller.snapshot().sessionId
     for (let cycle = 0; cycle < 5; cycle++) {
       await test.controller.pauseResume()

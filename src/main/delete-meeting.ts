@@ -20,11 +20,11 @@ export async function eraseFile(path:string):Promise<void>{
 }
 async function removeMigrationCopies(store:MeetingStore,id:string):Promise<void>{
  const folder=join(store.userData,'backups')
- let entries:string[]
- try{if((await lstat(folder)).isSymbolicLink())throw new Error('Linked backup directory refused.');entries=await readdir(folder)}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return;throw error}
- for(const name of entries){
-  if(!/^before-schema-\d+-[a-f0-9-]+\.sqlite3$/i.test(name))continue
-  const path=join(folder,name),info=await lstat(path)
+ const copies:string[]=[]
+ try{if((await lstat(folder)).isSymbolicLink())throw new Error('Linked backup directory refused.');for(const name of await readdir(folder))if(/^before-schema-\d+-[a-f0-9-]+\.sqlite3$/i.test(name))copies.push(join(folder,name))}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error}
+ for(const name of await readdir(store.userData))if(/^meetings\.sqlite3\.before-v\d+\.bak$/.test(name))copies.push(join(store.userData,name))
+ for(const path of copies){
+  const info=await lstat(path)
   if(info.isSymbolicLink()||info.nlink>1||!info.isFile())throw new Error('Unsafe migration backup refused.')
   const backup=new Database(path,{readonly:true,fileMustExist:true})
   let contains=false
@@ -41,6 +41,8 @@ export async function deleteMeeting(store:MeetingStore,id:string,erase=eraseFile
  const meeting=store.meeting(id)
  const paths=await managedFiles(store.userData,id,[meeting.microphoneAudioPath,meeting.systemAudioPath])
  store.db.transaction(()=>{
+  for(const table of ['participant_fts','workspace_transcript_fts','workspace_action_fts','version_note_evidence','transcript_selection','transcript_versions','claim_evidence','action_owners','meeting_participants'])store.db.prepare('DELETE FROM '+table+' WHERE meetingId=?').run(id)
+  store.db.prepare('DELETE FROM ask_conversations WHERE scope=? OR instr(result,?)>0').run(id,id)
   store.db.prepare("INSERT INTO deletion_jobs VALUES (?,'files',NULL) ON CONFLICT(meetingId) DO UPDATE SET error=NULL").run(id)
   for(const table of ['meeting_progress','refinement_chunks','postprocess_chunks','postprocess_stages','speaker_edits','speaker_assignments','speaker_turns','voice_speakers','diarization_sessions','bookmarks','crm_deliveries','meeting_refinements','notes_sections','notes_versions','insight_meta','note_evidence','transcript_segments','meeting_notes','decisions','action_items','notes_queue'])store.db.prepare('DELETE FROM '+table+' WHERE meetingId=?').run(id)
   store.db.prepare('DELETE FROM notes_fts WHERE meetingId=?').run(id)

@@ -1,5 +1,10 @@
 packages: []
+overrides:
+  'cross-spawn@<7.1.0': 7.1.0
+  'minimatch@>=7 <11.0.8': 11.0.8
+  'tar@<8.0.2': 8.1.1
 allowBuilds:
   electron: true
   better-sqlite3: true
-
+minimumReleaseAgeExclude:
+  - tar@8.1.1

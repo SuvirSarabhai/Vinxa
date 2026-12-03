@@ -8,7 +8,7 @@ export const bookmarkSchema = z.object({ id: z.string().uuid(), meetingId: z.str
   status:z.enum(['pending','attached','empty']).optional(),segmentId:z.string().nullable().optional(),preview:z.string().nullable().optional() })
 export const speechTuningSchema = z.object({
   twoStage: z.boolean().default(true),
-  language: z.enum(['hinglish', 'auto', 'en', 'hi']), model: z.enum(['tiny.en', 'base.en', 'base', 'small']),
+  language: z.enum(['hinglish', 'auto', 'en', 'hi']), model: z.enum(['tiny.en', 'base.en', 'base', 'small', 'large-v3']),
   hotwords: z.string().max(200).refine(value => !value.includes('\0'), 'Hotwords cannot contain null characters').default(''),
   vadThreshold: z.number().min(0.1).max(0.95), vadRelease: z.number().min(0.05).max(0.9)
 }).strict().refine(v => v.vadRelease <= v.vadThreshold, 'VAD release must not exceed onset')
@@ -21,11 +21,14 @@ export const phase5RequestSchema = z.discriminatedUnion('type', [
   z.object({type:z.literal('salesforce-disconnect')}).strict(),
   z.object({type:z.literal('salesforce-send'),id:z.string().uuid(),recordId:salesforceRecordId}).strict(),
   z.object({ type: z.literal('deepgram-key-page') }).strict(),
+  z.object({type:z.literal('recording-folder'),action:z.enum(['get','choose','open'])}).strict(),
+  z.object({ type: z.literal('ask-history'), meetingId: z.string().uuid().optional() }).strict(),
+  z.object({ type: z.literal('ask-clear'), meetingId: z.string().uuid().optional() }).strict(),
   z.object({ type: z.literal('speech-connection'), value: speechConnectionUpdateSchema }).strict(),
   z.object({ type: z.literal('detail'), id: z.string().uuid() }).strict(),
   z.object({ type: z.literal('bookmark') }).strict(),
   z.object({ type: z.literal('remove-bookmark'), id: z.string().uuid() }).strict(),
-  z.object({ type: z.literal('open-passage'), id: z.string().uuid(), atMs: z.number().int().nonnegative(), segmentId: z.string().min(1).max(200).optional() }).strict(),
+  z.object({ type: z.literal('open-passage'), id: z.string().uuid(), atMs: z.number().int().nonnegative(), segmentId: z.string().min(1).max(200).optional(), category:z.enum(['Transcript','Summary','Notes','Decision','Action item']).optional(),targetId:z.string().optional() }).strict(),
   z.object({ type: z.literal('crm'), id: z.string().uuid(), endpoint: z.string().url().max(500), recordId: z.string().trim().min(1).max(120) }).strict(),
   z.object({ type: z.literal('detect'), enabled: z.boolean() }).strict(),
   z.object({ type: z.literal('encryption') }).strict(),
@@ -36,11 +39,13 @@ export const phase5RequestSchema = z.discriminatedUnion('type', [
 ])
 export type Phase5Request = z.infer<typeof phase5RequestSchema>
 export type Bookmark = z.infer<typeof bookmarkSchema>
-export const passageSchema = z.object({ meetingId: z.string().uuid(), title: z.string(), segmentId: z.string(), speaker: z.string(), atMs: z.number(), text: z.string() })
+export const passageSchema = z.object({ meetingId: z.string().uuid(), title: z.string(), segmentId: z.string(), speaker: z.string(), atMs: z.number(), text: z.string(), startedAt:z.number().optional(),sourceType:z.enum(['Transcript','Summary','Notes','Decision','Action item']).optional(),targetId:z.string().optional() })
 export const phase5ResultSchema = z.object({
   workspace:workspaceViewSchema.optional(),
   salesforce:salesforceViewSchema.optional(),
   onboardingSuggested:z.boolean().optional(),
+  recordingFolder:z.string().optional(),
+  conversation:z.array(z.object({question:z.string(),result:z.unknown()})).optional(),
   answer: z.object({ status: z.enum(['answered', 'not-found', 'evidence']), markdown: z.string(), citations: z.array(passageSchema) }).strict().optional(),
   message: z.string(), meetings: z.array(z.object({ id: z.string(), title: z.string() })).optional(),
   bookmarks: z.array(bookmarkSchema).optional(), passages: z.array(passageSchema).optional(),

@@ -21,6 +21,12 @@ export class ShortcutBindings {
   constructor(private readonly registrar: ShortcutRegistrar, private readonly dispatch: (action: HotkeyAction) => void) {}
 
   apply(value: Hotkeys): void {
+    const prepared = this.prepare(value)
+    prepared.commit()
+    prepared.release()
+  }
+
+  prepare(value: Hotkeys) {
     const next = hotkeysSchema.parse(value)
     if (Object.values(next).some(key => this.independent.has(key))) throw new Error('That shortcut is reserved for Vinxa Microphone mute. Choose another shortcut.')
     const added: string[] = []
@@ -38,11 +44,16 @@ export class ShortcutBindings {
       added.forEach((accelerator) => this.registrar.unregister(accelerator))
       throw error
     }
-    for (const accelerator of this.owned) {
-      if (!Object.values(next).includes(accelerator)) this.registrar.unregister(accelerator)
+    const previous = this.current, previousOwned = new Set(this.owned)
+    return {
+      commit: () => { this.current = next; this.owned = new Set([...previousOwned, ...added]) },
+      release: () => {
+        for (const accelerator of previousOwned) if (!Object.values(next).includes(accelerator)) this.registrar.unregister(accelerator)
+        this.owned = new Set(Object.values(next))
+      },
+      rollback: () => { if (previous) this.apply(previous); else { this.current = undefined; this.owned.clear() } },
+      discard: () => { for (const accelerator of added) if (!this.current || !Object.values(this.current).includes(accelerator)) this.registrar.unregister(accelerator) }
     }
-    this.owned = new Set(Object.values(next))
-    this.current = next
   }
 
   active(): string[] {

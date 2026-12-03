@@ -1,8 +1,11 @@
 import { LoadingIndicator } from './Loading'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { aiProviderLabels } from '../../../shared/ai-provider'
+import type { AIProviderView } from '../../../shared/ai-provider'
 import type { FormEvent } from 'react'
 import type { RecordingConfig } from '../../../shared/contracts'
 import type { Phase2Snapshot } from '../../../shared/phase2'
+import { recordingConsentTitle, recordingConsentBody } from '../../../shared/phase2'
 import { Icon } from './Icon'
 import { ModeBadge } from './SessionWidgets'
 import type { CommandHandler } from './session'
@@ -29,6 +32,16 @@ export function Setup({
     'Device names may stay hidden until microphone permission is granted. Capture starts after consent.'
   )
   const [copied, setCopied] = useState(false)
+  const dialog = useRef<HTMLElement>(null), cancelButton = useRef<HTMLButtonElement>(null)
+  const [provider, setProvider] = useState<AIProviderView | null>(null)
+  const [submitting, setSubmitting] = useState(false)
+  const [consentError, setConsentError] = useState('')
+  useEffect(() => {
+    cancelButton.current?.focus({ preventScroll: true })
+    let active = true
+    void window.vinxaMeetings?.aiProvider?.({ type: 'view' }).then(result => { if (active) setProvider(result.view) }).catch(() => undefined)
+    return () => { active = false }
+  }, [])
   useEffect(() => {
     let cancelled = false
     const media = navigator.mediaDevices
@@ -52,23 +65,41 @@ export function Setup({
       media?.removeEventListener('devicechange', refresh)
     }
   }, [])
-  function submit(event: FormEvent<HTMLFormElement>): void {
+  async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault()
-    if (consent && (snapshot.mode === 'demo' || !config.systemAudioEnabled || meetingReady)) void command({ type: 'confirm', config, consent: true })
+    if (submitting || !consent || !(snapshot.mode === 'demo' || !config.systemAudioEnabled || meetingReady)) return
+    setConsentError(''); setSubmitting(true)
+    try {
+      const grant = await window.vinxaPhase2.acknowledgeConsent(config)
+      if (!grant) { setConsent(false); return }
+      await command({ type: 'confirm', config, consent: true, consentToken: grant.token })
+    } catch { setConsentError('Consent could not be confirmed. Please try again.') }
+    finally { setSubmitting(false) }
   }
   return (
-    <main className="setup-shell">
+    <div className="consent-backdrop" onMouseDown={event => { if (event.target === event.currentTarget && !busy) void command({ type: 'cancel' }) }}>
+    <main className="setup-shell" role="dialog" aria-modal="true" aria-labelledby="consent-title" aria-describedby="consent-description" ref={dialog}
+      onKeyDown={event => {
+        if (event.key === 'Escape' && !busy) { event.preventDefault(); void command({ type: 'cancel' }); return }
+        if (event.key !== 'Tab') return
+        const controls = [...(dialog.current?.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),a[href]') ?? [])]
+        const first = controls[0], last = controls.at(-1)
+        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
+        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
+      }}>
       <header className="setup-heading">
         <span className="brand-mark">
           <Icon name="wave" />
         </span>
         <span>Vinxa · Setup and consent</span>
         <ModeBadge snapshot={snapshot} />
+        <button type="button" className="icon-button" aria-label="Close consent dialog" disabled={busy} onClick={() => void command({ type: 'cancel' })}>×</button>
       </header>
       <div className="setup-content">
         <p className="eyebrow">BEFORE YOU BEGIN</p>
-        <h1>Prepare {snapshot.mode === 'online' ? 'online' : 'local'} session</h1>
-        <p className="muted">Choose what to capture. Let everyone know before you start.</p>
+        <h1 id="consent-title">{recordingConsentTitle}</h1>
+        {provider && <p className="field-help">Audio sources: {[config.microphoneEnabled && 'microphone', config.systemAudioEnabled && (config.captureMode === 'system' ? 'all system audio' : 'meeting audio')].filter(Boolean).join(' + ') || 'none'}. Notes: {provider.provider === 'ollama' ? 'processed locally (Ollama)' : 'Cloud: ' + aiProviderLabels[provider.provider]}. {snapshot.mode === 'online' && 'Speech: cloud (Deepgram).'}</p>}
+        <p id="consent-description">{recordingConsentBody}</p>
         {snapshot.mode === 'demo' && (
           <p className="notice">
             This demo plays written sample text. No microphone or system audio is captured.
@@ -79,7 +110,8 @@ export function Setup({
             {error}
           </p>
         )}
-        <form onSubmit={submit}>
+        {consentError && <p className="error" role="alert">{consentError}</p>}
+        <form id="recording-consent-form" onSubmit={event => void submit(event)}>
           {snapshot.microphoneDisclosure && <section className="privacy-notice" role="note"><div>
             <h2>Vinxa Microphone mute</h2><p>{microphoneMuteDisclosure}</p>
             <button type="button" onClick={() => void command({ type: 'ack-mic-disclosure' })}>I understand</button>
@@ -148,23 +180,7 @@ export function Setup({
               Meters remain inactive until consent is confirmed. All system audio uses Windows default output.
             </p>
           </fieldset>
-          {snapshot.mode === 'local' && <MeetingAudioPicker config={config} change={setConfig} busy={busy} ready={setMeetingReady} />}
-          <section className="privacy-notice">
-            <Icon name="shield" />
-            <div>
-              <h2>{snapshot.mode === 'online' ? 'Cloud speech processing' : 'Local processing'}</h2>
-              <p>
-                {snapshot.mode === 'demo'
-                  ? 'The sample runs locally without opening audio devices.'
-                  : snapshot.mode === 'online' ? 'Selected microphone and system audio will be sent to Deepgram for cloud transcription and speaker labeling. Audio and transcripts are also saved on this laptop. Cloud notes are a separate setting.'
-                  : 'Selected audio and transcripts are saved on this laptop. Microphone and system audio are stored separately. Cloud notes use transcript text only when enabled in Settings.'}
-              </p>
-              <p>
-                <strong>Meeting-app mute does not mute Vinxa.</strong> Nearby voices can be captured. Use
-                Pause, Stop, or disable the microphone source.
-              </p>
-            </div>
-          </section>
+          {snapshot.mode !== 'demo' && <MeetingAudioPicker config={config} change={setConfig} busy={busy} ready={setMeetingReady} />}
           <div className="announcement-row">
             <div>
               <h2>Let participants know</h2>
@@ -193,35 +209,37 @@ export function Setup({
               disabled={busy}
               onChange={(event) => setConsent(event.target.checked)}
             />
-            <span>I confirm that participants have been informed and consent has been obtained.</span>
+            <span>I understand and confirm that I have obtained the required consent from the meeting participants.</span>
           </label>
           {!config.microphoneEnabled && !config.systemAudioEnabled && (
             <p className="error" role="alert">
               Select at least one audio source.
             </p>
           )}
+
+        </form>
+      </div>
           {busy && <LoadingIndicator label={snapshot.engine.phase === 'warming' ? 'Warming local Base…' : 'Starting the recording…'} />}<div className="form-actions">
-            <button type="button" disabled={busy} onClick={() => void command({ type: 'cancel' })}>
+            <button ref={cancelButton} type="button" disabled={busy} onClick={() => void command({ type: 'cancel' })}>
               Cancel
             </button>
             <button
               className="primary"
-              type="submit"
+              type="submit" form="recording-consent-form"
               disabled={
-                busy ||
+                busy || submitting ||
                 (!snapshot.engine.ready && !snapshot.engine.captureWhilePreparing) ||
                 !consent ||
-                (snapshot.mode === 'local' && config.systemAudioEnabled && !meetingReady) ||
+                (snapshot.mode !== 'demo' && config.systemAudioEnabled && !meetingReady) ||
                 !config.title.trim() ||
                 (!config.microphoneEnabled && !config.systemAudioEnabled)
               }
             >
               <Icon name="play" />
-              {busy ? 'Starting…' : snapshot.mode === 'demo' ? 'Confirm and start demo' : 'Confirm and start'}
+              {busy ? 'Starting…' : 'Agree and Start Recording'}
             </button>
           </div>
-        </form>
-      </div>
     </main>
+    </div>
   )
 }

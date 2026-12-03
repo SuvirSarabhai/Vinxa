@@ -231,13 +231,79 @@ export const migrations = [{
   `
 }, {
   version: 10,
-  sql: `CREATE TABLE IF NOT EXISTS meeting_progress (
+  sql: `
+    CREATE TABLE meeting_participants (
+      meetingId TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+      speakerId TEXT NOT NULL, source TEXT NOT NULL CHECK(source IN ('mic','system')),
+      displayName TEXT, PRIMARY KEY(meetingId,speakerId)
+    );
+    CREATE TABLE action_owners (
+      actionId TEXT PRIMARY KEY REFERENCES action_items(id) ON DELETE CASCADE,
+      meetingId TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE, speakerId TEXT NOT NULL
+    );
+    CREATE VIRTUAL TABLE participant_fts USING fts5(text,meetingId UNINDEXED,segmentId UNINDEXED);
+  `
+}, {
+  version: 11,
+  sql: `CREATE TABLE claim_evidence (
+    meetingId TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+    targetId TEXT NOT NULL, quote TEXT NOT NULL, PRIMARY KEY(meetingId,targetId)
+  );`
+}, {
+  version: 12,
+  sql: `CREATE TABLE ask_conversations (
+    id INTEGER PRIMARY KEY, scope TEXT NOT NULL, question TEXT NOT NULL,
+    result TEXT NOT NULL, createdAt INTEGER NOT NULL
+  );`
+}, {
+  version: 13,
+  sql: `
+    CREATE TABLE transcript_versions (
+      id TEXT PRIMARY KEY, meetingId TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL, model TEXT NOT NULL, status TEXT NOT NULL,
+      createdAt INTEGER NOT NULL, updatedAt INTEGER NOT NULL, segments TEXT NOT NULL DEFAULT '[]',
+      processedSeconds REAL NOT NULL DEFAULT 0, totalSeconds REAL NOT NULL DEFAULT 0, error TEXT,
+      sourceUnknown INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE transcript_selection (
+      meetingId TEXT PRIMARY KEY REFERENCES meetings(id) ON DELETE CASCADE,
+      versionId TEXT NOT NULL REFERENCES transcript_versions(id)
+    );
+    CREATE TABLE version_note_evidence (
+      meetingId TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+      targetId TEXT NOT NULL, segmentId TEXT NOT NULL, PRIMARY KEY(meetingId,targetId,segmentId)
+    );
+    CREATE VIRTUAL TABLE workspace_transcript_fts USING fts5(
+      text,meetingId UNINDEXED,segmentId UNINDEXED,source UNINDEXED,speaker UNINDEXED,
+      startMs UNINDEXED,endMs UNINDEXED,rawText UNINDEXED,
+      tokenize='unicode61 remove_diacritics 2',prefix='2 3 4'
+    );
+  `
+}, {
+  version:14,
+  sql:`CREATE VIRTUAL TABLE workspace_action_fts USING fts5(text,meetingId UNINDEXED,targetId UNINDEXED,tokenize='unicode61 remove_diacritics 2',prefix='2 3 4');`
+}, {
+  version:15,
+  sql:`
+    CREATE TABLE IF NOT EXISTS meeting_participants (
+      meetingId TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+      speakerId TEXT NOT NULL, source TEXT NOT NULL CHECK(source IN ('mic','system')),
+      displayName TEXT, PRIMARY KEY(meetingId,speakerId)
+    );
+    CREATE TABLE IF NOT EXISTS action_owners (
+      actionId TEXT PRIMARY KEY REFERENCES action_items(id) ON DELETE CASCADE,
+      meetingId TEXT NOT NULL REFERENCES meetings(id) ON DELETE CASCADE, speakerId TEXT NOT NULL
+    );
+    CREATE VIRTUAL TABLE IF NOT EXISTS participant_fts USING fts5(text,meetingId UNINDEXED,segmentId UNINDEXED);
+
+CREATE TABLE IF NOT EXISTS meeting_progress (
     meetingId TEXT PRIMARY KEY REFERENCES meetings(id) ON DELETE CASCADE,
     stage TEXT NOT NULL, completed INTEGER NOT NULL, total INTEGER, message TEXT NOT NULL
   );`
 }]
 
 export function migrate(db: Database.Database): void {
+  // MeetingStore makes a WAL-consistent managed backup before calling migrate.
   db.pragma('foreign_keys = ON')
   db.pragma('journal_mode = WAL')
   db.pragma('secure_delete = ON')

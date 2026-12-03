@@ -13,6 +13,9 @@ import type { MeetingInsights, RecordingConfig, TranscriptSegment } from '../../
 import { bookmarks } from '../phase5/data'
 import { intelligenceMeta, topicNotes, saveGenerated } from './intelligence'
 import type { RegenerationOptions } from '../../shared/intelligence'
+import { participants, resolveActionOwners, renameParticipant } from './participants'
+import { selectedTranscript, enhancementState } from './transcript-versions'
+import {actionSentence} from '../../shared/notes-format'
 
 const selectMeeting = `SELECT m.*,
   (SELECT COUNT(*) FROM action_items a WHERE a.meetingId=m.id) AS actionItemCount,
@@ -70,18 +73,19 @@ export class MeetingStore implements MeetingRepository, TranscriptRepository {
       (SELECT COUNT(*) FROM action_items WHERE status='pending') AS pendingActions`).get()
     return librarySchema.parse({ meetings, stats })
   }
-  transcript(id: string): TranscriptSegment[] {
+  originalTranscript(id: string): TranscriptSegment[] {
     return this.db.prepare(`SELECT t.id,t.meetingId,t.source,COALESCE(a.speakerId,r.label,t.speakerId) speakerId,t.text,t.startMs,t.endMs,t.isFinal
       FROM transcript_segments t LEFT JOIN remote_speakers r ON r.meetingId=t.meetingId AND r.segmentId=t.id
       LEFT JOIN speaker_assignments a ON a.meetingId=t.meetingId AND a.segmentId=t.id
       WHERE t.meetingId=? ORDER BY t.startMs,t.endMs,t.id`)
       .all(meetingIdSchema.parse(id)).map(row => storedSegment.parse(row))
   }
+  transcript(id:string):TranscriptSegment[] { return selectedTranscript(this,id) }
   get(id: string) {
     const meeting = this.meeting(id)
     const notes = z.object({ summary: z.string() }).optional().parse(this.db.prepare('SELECT summary FROM meeting_notes WHERE meetingId=?').get(id))
     const decisions = this.db.prepare('SELECT text,atMs FROM decisions WHERE meetingId=? ORDER BY atMs,id').all(id)
-    const actions = this.db.prepare('SELECT id,task,owner,due,status FROM action_items WHERE meetingId=? ORDER BY rowid').all(id)
+    const actions = this.db.prepare('SELECT id,task,owner,due,status FROM action_items WHERE meetingId=? ORDER BY rowid').all(id) as {id:string;task:string;owner:string|null;due:string|null;status:'pending'|'done'}[]
     const speakers = z.array(z.object({ source: z.enum(['mic', 'system']), displayName: z.string() }))
       .parse(this.db.prepare('SELECT source,displayName FROM speakers WHERE meetingId=?').all(id))
     const names: {mic:string;system:string;[key:string]:string} = { mic: 'You', system: 'Remote' }
@@ -89,6 +93,25 @@ export class MeetingStore implements MeetingRepository, TranscriptRepository {
     const diarization = new DiarizationStore(this,id).view()
     for (const speaker of diarization.speakers) if (!speaker.mergedInto) names[speaker.id] = speaker.displayName
     names.unknown = 'Unknown'
+    const transcript = this.transcript(id)
+    const people = participants(this,id,transcript,names)
+    resolveActionOwners(this,id,people,actions)
+    for (const person of people) names[person.speakerId] = person.name
+    {
+      this.db.transaction(() => {
+        this.db.prepare('DELETE FROM participant_fts WHERE meetingId=?').run(id)
+        this.db.prepare('DELETE FROM workspace_transcript_fts WHERE meetingId=?').run(id)
+        this.db.prepare('DELETE FROM workspace_action_fts WHERE meetingId=?').run(id)
+        for(const action of actions)this.db.prepare('INSERT INTO workspace_action_fts VALUES (?,?,?)').run(actionSentence(action),id,action.id)
+        const index = this.db.prepare('INSERT INTO participant_fts VALUES (?,?,?)')
+        const activeIndex=this.db.prepare('INSERT INTO workspace_transcript_fts VALUES (?,?,?,?,?,?,?,?)')
+        for (const segment of transcript) {
+          const name=names[segment.speakerId ?? ''] ?? names[segment.source]
+          index.run(name + ': ' + segment.text,id,segment.id)
+          activeIndex.run(name+': '+segment.text,id,segment.id,segment.source,name,segment.startMs,segment.endMs,segment.text)
+        }
+      })()
+    }
     const topics = topicNotes(this, id)
     const job = this.db.prepare('SELECT status,message,result FROM meeting_refinements WHERE meetingId=?').get(id) as
       {status:string;message:string;result:string|null} | undefined
@@ -99,7 +122,7 @@ export class MeetingStore implements MeetingRepository, TranscriptRepository {
     }
     const refinement = job ? { status: job.status, message: job.message, ...(candidate ? { candidate } : {}) } : undefined
     const progress = this.db.prepare('SELECT stage,completed,total,message FROM meeting_progress WHERE meetingId=?').get(id)
-    return meetingDetailSchema.parse({ meeting, transcript: this.transcript(id), actions, speakers: names, diarization, bookmarks: bookmarks(this, id), intelligence: intelligenceMeta(this, id), refinement, progress,
+    return meetingDetailSchema.parse({ meeting, transcript, participants: people, enhancement:enhancementState(this,id),actions, speakers: names, diarization, bookmarks: bookmarks(this, id), intelligence: intelligenceMeta(this, id), refinement, progress,
       insights: notes ? { summary: notes.summary, ...(topics.length ? {notes: topics} : {}), decisions,
         actionItems: actions.map(row => { const { id: _id, ...action } = z.object({
           id: z.string(), task: z.string(), owner: z.string().nullable(), due: z.string().nullable(), status: z.enum(['pending', 'done'])
@@ -127,6 +150,7 @@ export class MeetingStore implements MeetingRepository, TranscriptRepository {
       this.db.prepare('UPDATE meetings SET updatedAt=? WHERE id=?').run(Date.now(), value.meetingId)
     })()
   }
+  renameParticipant(id:string, speakerId:string, name:string): void { renameParticipant(this,id,speakerId,name) }
   rename(id: string, title: string): void {
     const value = meetingCommandSchema.parse({ type: 'rename', id, title })
     if (value.type !== 'rename') return

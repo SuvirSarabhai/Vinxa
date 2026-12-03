@@ -17,6 +17,7 @@ import { AudioCard, ModeBadge, SessionControls, ShortcutHints, StatusBadge } fro
 import { useDuration, useSession } from './ui/session'
 import type { CommandHandler } from './ui/session'
 import { MicrophoneControl } from './ui/MicrophoneControl'
+import { AskVinxaPage } from './ui/AskVinxa'
 
 function CopyLines({ snapshot, command }: { snapshot: Phase2Snapshot; command: CommandHandler }) {
   const [copied, setCopied] = useState(false)
@@ -191,7 +192,7 @@ function Dashboard({
 export function Phase2App() {
   const { snapshot, command, busy, error } = useSession()
   useModuleLoading(!snapshot && !error, 'Preparing your workspace…')
-  const [view, setView] = useState<'dashboard' | 'library' | 'transcription' | 'ai' | 'tools' | 'settings' | 'help'>('dashboard')
+  const [view, setView] = useState<'dashboard' | 'library' | 'transcription' | 'ai' | 'tools' | 'settings' | 'help' | 'ask'>('dashboard')
   const [passage, setPassage] = useState<SearchResult | null>(null)
   useEffect(()=>{
     const navigate=(event:Event)=>{const target=(event as CustomEvent).detail;if(['dashboard','library','transcription','ai','tools','settings','help'].includes(target))setView(target)}
@@ -208,6 +209,13 @@ export function Phase2App() {
     const offTools = window.vinxaPhase5.onOpenTools(() => setView('tools'))
     return () => { offPassage(); offTools() }
   }, [])
+  const theme = snapshot?.runtimeSettings?.theme ?? 'light'
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-color-scheme: dark)')
+    const apply = () => { document.documentElement.dataset.theme = theme === 'system' ? media.matches ? 'dark' : 'light' : theme }
+    apply(); media.addEventListener('change', apply)
+    return () => media.removeEventListener('change', apply)
+  }, [theme])
   const route = window.location.hash.slice(1)
   if (!snapshot)
     return (
@@ -225,7 +233,7 @@ export function Phase2App() {
     )
   if (route === 'overlay') return <Overlay snapshot={snapshot} command={command} busy={busy} error={error} />
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${view === 'dashboard' ? 'is-home' : ''}`}>
       <aside className="app-sidebar" aria-label="Workspace sidebar">
         <div className="brand">
           <span className="brand-mark">
@@ -237,9 +245,10 @@ export function Phase2App() {
         <nav className="sidebar-nav" aria-label="Main navigation">
           {([
             { name: 'dashboard', label: 'Home', icon: 'dashboard' },
-            { name: 'library', label: 'Library', icon: 'library' },
+            { name: 'library', label: 'Meetings', icon: 'library' },
             { name: 'transcription', label: 'Transcription', icon: 'transcript' },
             { name: 'ai', label: 'AI Provider', icon: 'settings' },
+            { name: 'ask', label: 'Ask Vinxa', icon: 'search' },
             { name: 'tools', label: 'Tools', icon: 'tools' },
             { name: 'settings', label: 'Settings', icon: 'settings' },
             { name: 'help', label: 'Help', icon: 'info' }
@@ -263,7 +272,7 @@ export function Phase2App() {
           <p className="sidebar-help">{snapshot.mode === 'demo' ? 'Sample text only' : 'Your local meeting workspace'}</p>
         </div>
       </aside>
-      <main className="workspace app-content">
+      <main className={`workspace app-content ${view === 'dashboard' ? 'home-content' : ''}`}>
         <div className="page-heading">
           <div>
             <p className="eyebrow">YOUR LOCAL MEETING WORKSPACE</p>
@@ -275,7 +284,7 @@ export function Phase2App() {
                 : view === 'help' ? 'Help and onboarding'
                 : view === 'settings'
                   ? 'Settings'
-                  : view === 'tools'
+                  : view === 'ask' ? 'Ask Vinxa' : view === 'tools'
                     ? 'Meeting tools'
                   : 'Meeting library'}
             </h1>
@@ -287,8 +296,8 @@ export function Phase2App() {
                 : view === 'help' ? 'Set up Vinxa, find answers and troubleshoot your meetings.'
                 : view === 'settings'
                   ? 'Make Vinxa work the way you do.'
-                  : view === 'tools'
-                    ? 'Bookmarks, Ask Vinxa, and integrations.'
+                  : view === 'ask' ? 'Answers from your saved meetings, with sources.' : view === 'tools'
+                    ? 'Bookmarks, integrations, and speech configuration.'
                   : 'A home for your meeting memory.'}
             </p>
           </div>
@@ -321,9 +330,10 @@ export function Phase2App() {
           <Settings snapshot={snapshot} command={command} busy={busy} />
         ) : view === 'tools' ? (
           <Phase5Tools embedded demo={snapshot.mode === 'demo'} />
-        ) : (
+        ) : view === 'ask' ? null : (
           <Library snapshot={snapshot} target={passage} />
         )}
+        <div hidden={view!=='ask'}><AskVinxaPage/></div>
         <footer className="app-footer">
           <span>
             <Icon name="shield" />

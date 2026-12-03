@@ -3,6 +3,7 @@ const { spawn } = require('node:child_process')
 const { join, resolve } = require('node:path')
 const { mkdir } = require('node:fs/promises')
 const { _electron } = require('playwright-core')
+const { acceptRecordingConsentForFixture } = require('./smoke-helpers.cjs')
 
 async function main() {
   assert.ok(process.argv[2], 'Provide the packaged or installed executable path')
@@ -13,6 +14,7 @@ async function main() {
   delete environment.VINXA_CAPTURE_TEST
   environment.VINXA_BACKEND = 'demo'
   const desktop = await _electron.launch({ executablePath, args: appArguments, env: environment, timeout: 30000 })
+  await acceptRecordingConsentForFixture(desktop)
   try {
     const page = await desktop.firstWindow()
     const errors = []
@@ -22,8 +24,8 @@ async function main() {
     let setupCreated = desktop.waitForEvent('window')
     await page.getByRole('button', { name: 'Start demo', exact: true }).click()
     let setup = await setupCreated
-    await setup.getByRole('heading', { name: 'Prepare local session' }).waitFor()
-    assert.equal(await setup.getByRole('button', { name: 'Confirm and start demo', exact: true }).isDisabled(), true)
+    await setup.getByRole('heading', { name: 'Before You Start Recording' }).waitFor()
+    assert.equal(await setup.getByRole('button', { name: 'Agree and Start Recording', exact: true }).isDisabled(), true)
     assert.equal((await page.evaluate(() => window.vinxaPhase2.snapshot())).segments.length, 0)
     await setup.getByRole('button', { name: 'Cancel', exact: true }).click()
     await page.waitForFunction(async () => (await window.vinxaPhase2.snapshot()).state === 'idle')
@@ -31,9 +33,9 @@ async function main() {
     setupCreated = desktop.waitForEvent('window')
     await page.getByRole('button', { name: 'Start demo', exact: true }).click()
     setup = await setupCreated
-    await setup.getByRole('checkbox', { name: /I confirm that participants/ }).check()
+    await setup.getByRole('checkbox', { name: /I understand and confirm that I have obtained/ }).check()
     const overlayCreated = desktop.waitForEvent('window')
-    await setup.getByRole('button', { name: 'Confirm and start demo', exact: true }).click()
+    await setup.getByRole('button', { name: 'Agree and Start Recording', exact: true }).click()
     const overlay = await overlayCreated
     overlay.on('pageerror', (error) => errors.push(error.message))
     await overlay.getByRole('button', { name: 'Pause', exact: true }).click()

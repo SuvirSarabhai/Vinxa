@@ -70,6 +70,7 @@ export const sidecarStatusSchema = z.object({
   type: z.literal('status'), ...sessionIdentity,
   status: z.enum(['starting', 'loading', 'warming-up', 'ready', 'listening', 'processing', 'restarting', 'error', 'stopped', 'standby']),
   requestId: z.string().uuid().optional(),
+  reconfigure: z.object({ revision: samplePosition, ok: z.boolean(), error: z.string().max(240).optional() }).strict().optional(),
   clock: z.object({ clientSendMs: z.number().finite(), serverReceiveMs: z.number().finite(),
     serverSendMs: z.number().finite() }).strict().optional(),
   metrics: z.object({
@@ -99,6 +100,8 @@ export const sidecarEventSchema = z.discriminatedUnion('type', [
 })
 const controlIdentity = { ...sessionIdentity, requestId: z.string().uuid() }
 export const sidecarControlSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('reconfigure'), ...controlIdentity, revision: samplePosition,
+    fingerprint: z.string().regex(/^[a-f0-9]{64}$/) }).strict(),
   z.object({ type: z.literal('mic-state'), ...controlIdentity, epoch: samplePosition, muted: z.boolean() }).strict(),
   z.object({ type: z.literal('clock-sync'), ...controlIdentity, clientSendMs: z.number().finite() }).strict(),
   z.object({ type: z.literal('clock-set'), ...controlIdentity, offsetMs: z.number().finite(),

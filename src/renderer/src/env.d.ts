@@ -6,6 +6,6 @@ import type { MeetingsApi } from '../../shared/meetings'
 import type { Phase5Api } from '../../shared/phase5'
 
 declare global {
-  interface Window { vinxa: DesktopApi; vinxaPhase2: Phase2Api; vinxaMeetings: MeetingsApi; vinxaPhase5: Phase5Api }
+  interface Window { vinxaAudioImport: import('../../shared/audio-import').AudioImportApi; vinxa: DesktopApi; vinxaPhase2: Phase2Api; vinxaMeetings: MeetingsApi; vinxaPhase5: Phase5Api }
 }
 

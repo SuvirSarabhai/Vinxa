@@ -25,7 +25,7 @@ export function withDiarization(backend:RecordingBackend,store:MeetingStore,chan
     if(b?.bytes)worker?.offer({source,startSample:b.start,pcm:Buffer.concat(b.parts,b.bytes),queuedAt:performance.now()})
   }
   const wrapped:RecordingBackend={
-    mode:backend.mode,bindOwner:o=>backend.bindOwner?.(o),onEngine:l=>backend.onEngine?.(l)??(()=>{}),
+    get mode() { return backend.mode },bindOwner:o=>backend.bindOwner?.(o),onEngine:l=>backend.onEngine?.(l)??(()=>{}),
     async start(config,id,events,epoch){
       session=id;callbacks=events;shared=config.microphoneMode==='shared';buffers.clear();partials.clear()
       data=new DiarizationStore(store,id);data.start(shared?'shared':'isolated')

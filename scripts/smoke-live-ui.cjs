@@ -155,7 +155,7 @@ async function main() {
           if (Date.now() >= deadline || !/has been closed|ECONNRESET|ECONNREFUSED|socket hang up/i.test(error.message)) throw error
         }
       }
-      await recovered.getByRole('button', {name:'Library',exact:true}).click()
+      await recovered.getByRole('button', {name:'Meetings',exact:true}).click()
       await recovered.getByRole('button', {name:'Open meeting',exact:true}).click()
       await recovered.getByRole('button', {name:'Recover meeting',exact:true}).click()
       await recovered.getByText(/Committed meeting data recovered/).waitFor()
@@ -229,7 +229,7 @@ async function main() {
     await desktop.close()
     desktop = await _electron.launch(launchOptions)
     const restarted = await desktop.firstWindow()
-    await restarted.getByRole('button', { name:'Library', exact:true }).click()
+    await restarted.getByRole('button', { name:'Meetings', exact:true }).click()
     await restarted.getByRole('button', { name:'Open meeting', exact:true }).click()
     const restored = await restarted.evaluate(id => window.vinxaMeetings.get(id), finished.sessionId)
     assert.deepEqual(restored, saved)

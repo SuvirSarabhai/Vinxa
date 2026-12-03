@@ -106,7 +106,7 @@ describe('notes pipeline (mock model)', () => {
     expect(result.insights).toEqual({summary:'The plan was approved for review.',decisions:[],actionItems:[]})
     expect(result.sources?.summary).toBe(segment.id)
     expect(Object.keys(model.generate.mock.calls[0][0].responseSchema!.properties as Record<string,unknown>)).toEqual(['summary','summarySourceId'])
-    expect(model.generate.mock.calls[0][0].prompt).toContain('concise factual meeting summary')
+    expect(model.generate.mock.calls[0][0].prompt).toContain('complete descriptive meeting report')
   })
   it('generates only detailed discussion notes without requesting decisions or actions',async()=>{
     const transcript=[{...segment,text:'The plan has two unresolved API issues. We approved the plan. I will review the plan.'}]
@@ -133,7 +133,7 @@ describe('notes pipeline (mock model)', () => {
   it('uses one model call when the complete short meeting fits a larger chunk',async()=>{
     const transcript=[{...segment,text:'API latency was discussed. '+'a'.repeat(1400)},
       {...segment,id:'b',startMs:40000,endMs:41000,text:'The release plan was discussed. '+'b'.repeat(1400)}]
-    const makeModel=()=>{const model=provider();model.generate.mockImplementation(async request=>({content:JSON.stringify({summary:'The API and release plan were discussed.',summarySourceId:request.allowedSourceIds![0]}),metrics:{durationMs:1}}));return model}
+    const makeModel=()=>{const model=provider();model.generate.mockImplementation(async request=>({content:JSON.stringify({summary:'The API and release plan were discussed.',summarySourceId:request.allowedSourceIds![0],notes:[],decisions:[],actionItems:[]}),metrics:{durationMs:1}}));return model}
     const small=makeModel(),large=makeModel()
     expect((await generateNotes(small,transcript,3000,undefined,'en',undefined,'summary')).status).toBe('completed')
     expect((await generateNotes(large,transcript,6000,undefined,'en',undefined,'summary')).status).toBe('completed')
@@ -269,7 +269,7 @@ describe('notes pipeline (mock model)', () => {
     expect(result.status).toBe('completed')
     expect(model.generate).toHaveBeenCalledTimes(5)
     expect(model.generate.mock.calls.map(([request]) => request.allowedSourceIds)).toEqual([
-      ['1'], ['2'], ['3'], ['1', '2'], ['1', '3']
+      ['1'], ['2'], ['3'], ['1', '2'], ['1', '2', '3']
     ])
     expect(result.metrics.filter(m => m.phase.startsWith('chunk'))).toHaveLength(3)
     expect(result.insights?.actionItems[0].owner).toBeNull()

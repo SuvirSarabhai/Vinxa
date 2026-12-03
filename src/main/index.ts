@@ -1,7 +1,7 @@
 import { SpeechConnection } from './speech-connection'
 import { applyProfileReset, completeProfileReset } from './workspace-reset'
 import { installPrivateLogging } from './private-logging'
-import { app, BrowserWindow, dialog, ipcMain, Menu, Tray, session } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, Tray, session, protocol } from 'electron'
 import { MeetingStore } from './db/repository'
 import { savedNotesSettings } from './insights/settings'
 import { networkGuard } from './network-guard'
@@ -13,8 +13,11 @@ import { ipcChannels } from '../shared/ipc-channels'
 import { fixtureCommandSchema } from '../shared/schemas'
 import { startCaptureTest } from './audio/capture-test'
 import type { CaptureTestMode } from './audio/capture-test'
+import type { RecordingBackend } from '../shared/phase2'
 import { applyRequestedEncryption } from './phase5/encryption'
 import { applySpeechTuning } from './phase5/speech'
+
+protocol.registerSchemesAsPrivileged([{scheme:'vinxa-audio', privileges:{standard:true, secure:true, supportFetchAPI:true, stream:true}}])
 
 // UI smoke tests use an isolated profile so they cannot change real shortcuts
 // or consent receipts, or take over an already running development instance.
@@ -76,8 +79,8 @@ function createMainWindow(): void {
   mainWindow = new BrowserWindow({
     width: 1120,
     height: 760,
-    minWidth: 900,
-    minHeight: 600,
+    minWidth: 853,
+    minHeight: 480,
     show: false,
     backgroundColor: '#F5F5F0',
     closable: true,
@@ -89,8 +92,19 @@ function createMainWindow(): void {
     }
   })
 
+  // Native borders/menu height vary with Windows scaling. Preserve the tested
+  // minimum client area rather than assuming a title-bar size in window DIPs.
+  const fitMinimum = (): void => {
+    if (!mainWindow || mainWindow.isDestroyed()) return
+    const outer = mainWindow.getBounds(), client = mainWindow.getContentBounds(), current = mainWindow.getMinimumSize()
+    const width = 853 + outer.width - client.width, height = 480 + outer.height - client.height
+    if (current[0] !== width || current[1] !== height) mainWindow.setMinimumSize(width, height)
+  }
+  mainWindow.on('resize', fitMinimum)
+
   mainWindow.once('ready-to-show', () => {
     if (!hideRequested && !isQuitting) mainWindow?.show()
+    fitMinimum()
   })
   mainWindow.on('close', (event) => {
     if (isQuitting) return
@@ -190,9 +204,20 @@ if (!hasLock) {
     if (!mainWindow || !tray) throw new Error('Desktop shell was not initialized')
     if (captureMode) {
       tray.setToolTip('Vinxa — Audio diagnostic mode')
-      void startCaptureTest(mainWindow, captureMode).then((test) => { captureTest = test }).catch(() => {
-        console.error('Audio diagnostic could not start; check output file and disk space')
-      })
+      let consentOwner: Parameters<NonNullable<RecordingBackend['bindOwner']>>[0] | undefined
+      const diagnostic: RecordingBackend = { mode: 'local',
+        bindOwner: owner => { consentOwner = owner },
+        onEngine: listener => { listener({ ready: true, message: `Audio diagnostic (${captureMode}). Confirm consent before local test files or capture begin.` }); return () => {} },
+        start: async (config, sessionId, events) => {
+          if (!consentOwner?.hasConsent(sessionId)) throw new Error('Recording consent is required.')
+          const selected = config.microphoneEnabled && config.systemAudioEnabled ? 'both' : config.microphoneEnabled ? 'mic' : 'system'
+          captureTest = await startCaptureTest(mainWindow!, selected, { sessionId, hasConsent: id => consentOwner!.hasConsent(id) })
+          if (!captureTest) throw new Error('Audio diagnostic could not start; check output files and disk space.')
+          events.notice('Diagnostic capture saves local test WAV files and stops automatically after 30 seconds.')
+        }, pause: async () => { throw new Error('Use Stop to end an audio diagnostic.') }, resume: async () => {},
+        stop: async () => { await captureTest?.stop(); captureTest = undefined }
+      }
+      disposePhase2 = installPhase2(mainWindow, tray, openLibrary, undefined, diagnostic, true)
     } else {
       disposePhase2 = installPhase2(mainWindow, tray, openLibrary, store)
     }

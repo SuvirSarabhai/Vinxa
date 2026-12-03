@@ -67,6 +67,8 @@ class SidecarServer:
         self.clock_offset = None
         self.clock_uncertainty = 0
         self._mic_task = None
+        from .reconfiguration import Reconfiguration
+        self.reconfiguration = Reconfiguration()
 
     @property
     def port(self):
@@ -172,7 +174,7 @@ class SidecarServer:
                 raise ProtocolError("AUTH_FAILED", "Session authentication failed")
             if (config["sessionId"], config["generation"]) != (self.session_id, self.generation):
                 raise ProtocolError("AUTH_FAILED", "Session authentication failed")
-            if config["model"] not in ("base.en", "base", "small", "tiny.en"):
+            if config["model"] not in ("base.en", "base", "small", "tiny.en", "large-v3"):
                 raise ProtocolError("UNSUPPORTED_MODEL", "Requested model is not supported")
             # No awaits between ownership checks and claim: concurrent clients cannot both win.
             self._consumed, self._owner, owns = True, socket, True
@@ -232,7 +234,19 @@ class SidecarServer:
                             await self._error(socket, error.code, str(error), True, True)
                     continue
                 control = parse_json(message, "control")
-                self.session.accept_control(control)
+                try:
+                    self.session.accept_control(control)
+                except ProtocolError as error:
+                    if control["type"] != "reconfigure" or error.code != "DUPLICATE_REQUEST":
+                        raise
+                if control["type"] == "reconfigure":
+                    result = self.reconfiguration.acknowledge(control["revision"], control["fingerprint"],
+                                                            os.environ.get("VINXA_SETTINGS_FINGERPRINT"), self.standby)
+                    if result is not None:
+                        event = self.session.status_event(control["requestId"])
+                        event["reconfigure"] = result
+                        await socket.send(encode_event(event))
+                    continue
                 if control["type"] == "clock-sync":
                     received = monotonic() * 1000
                     event = self.session.status_event(control["requestId"])

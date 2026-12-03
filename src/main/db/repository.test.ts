@@ -9,6 +9,20 @@ import { migrations } from './migrations'
 import Database from 'better-sqlite3'
 const folders: string[] = []
 const stores: MeetingStore[] = []
+it('upgrades the suvir version-10 progress schema without losing progress or omitting main workspace tables',()=>{
+  const folder=mkdtempSync(join(tmpdir(),'vinxa-suvir-v10-'));folders.push(folder)
+  const db=new Database(join(folder,'meetings.sqlite3'))
+  db.exec('CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY,appliedAt INTEGER NOT NULL)')
+  for(const migration of migrations.slice(0,9)){db.exec(migration.sql);db.prepare('INSERT INTO schema_migrations VALUES (?,0)').run(migration.version)}
+  db.exec('CREATE TABLE meeting_progress(meetingId TEXT PRIMARY KEY REFERENCES meetings(id),stage TEXT NOT NULL,completed INTEGER NOT NULL,total INTEGER,message TEXT NOT NULL); INSERT INTO schema_migrations VALUES (10,0)')
+  const id=randomUUID()
+  db.prepare("INSERT INTO meetings(id,title,startedAt,recordingStatus,createdAt,updatedAt) VALUES (?,'Preserved',0,'completed',0,0)").run(id)
+  db.prepare("INSERT INTO meeting_progress VALUES (?,'paused',1,2,'Retained progress')").run(id);db.close()
+  const store=new MeetingStore(folder);stores.push(store)
+  expect(store.get(id).progress).toMatchObject({completed:1,total:2,message:'Retained progress'})
+  for(const name of ['meeting_participants','action_owners','participant_fts','claim_evidence','ask_conversations','transcript_versions','workspace_transcript_fts','workspace_action_fts'])expect(store.db.prepare('SELECT name FROM sqlite_master WHERE name=?').get(name)).toEqual({name})
+  expect(store.db.prepare('SELECT MAX(version) version FROM schema_migrations').get()).toEqual({version:migrations.at(-1)!.version})
+})
 function open(folder = mkdtempSync(join(tmpdir(), 'vinxa-db-'))) {
   if (!folders.includes(folder)) folders.push(folder)
   const store = new MeetingStore(folder)
@@ -52,7 +66,7 @@ describe('SQLite meeting repository (real SQLite)', () => {
     expect(upgraded.get(id).intelligence).toBeDefined()
     expect(upgraded.db.prepare("SELECT name FROM sqlite_master WHERE name='notes_sections'").get()).toBeDefined()
     expect(upgraded.db.prepare("SELECT name FROM sqlite_master WHERE name='voice_speakers'").get()).toBeDefined()
-    expect(upgraded.db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get()).toEqual({ version: 10 })
+    expect(upgraded.db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get()).toEqual({ version: migrations.at(-1)!.version })
   })
   it('upgrades existing version-one records and rolls back a failed migration', () => {
     const folder = mkdtempSync(join(tmpdir(), 'vinxa-migration-')); folders.push(folder)

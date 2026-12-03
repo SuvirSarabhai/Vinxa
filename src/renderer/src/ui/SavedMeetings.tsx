@@ -73,7 +73,7 @@ export function SavedMeetings({ openTarget }: { openTarget?: SearchResult | null
     }catch(error){await refresh();setError(message(error))}
     finally{setBusy(false)}
   }
-  return <div className="library-layout">
+  return <div className={selected ? "library-layout meeting-library-open" : "library-layout"}>
     <LibraryStorageMetrics/>
     {!selected&&<MeetingSearch open={result=>{setTarget(result);setSelected(result.meetingId);setDetail(null)}}/>}
     <div className="library-toolbar">
@@ -92,7 +92,7 @@ export function SavedMeetings({ openTarget }: { openTarget?: SearchResult | null
     </div>
     {error && <FailureNotice message={error}/>}
     {notice&&<p className="notice" role="status">{notice}</p>}{busy && busyLabel && <LoadingIndicator label={busyLabel} />}
-    {selected ? detail?.meeting.id === selected && <MeetingDetailView detail={detail} command={command} busy={busy} target={target} /> :
+    {selected ? detail?.meeting.id === selected && <MeetingDetailView key={detail.meeting.id} detail={detail} command={command} busy={busy} target={target} /> :
       library && (!library.meetings.length ? <section className="panel empty-state"><Icon name="library" />
         <h2>No saved meetings yet</h2><p>Start a local session to save its transcript and audio here.</p></section> :
         <div className="saved-meeting-list">{!visibleMeetings.length && <p>No meetings match this review status.</p>}{visibleMeetings.map(meeting => <article className="panel current-meeting" key={meeting.id}>

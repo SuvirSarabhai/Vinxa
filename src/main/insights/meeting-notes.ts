@@ -73,9 +73,14 @@ export class MeetingNotesService {
     return () => { if (!released) { released = true; this.recordingReservations-- } }
   }
   async drain(): Promise<void> { await Promise.all([...this.running.values(), ...this.background.values()]) }
-  async cancel(id: string): Promise<void> {
+  async cancel(id: string, byUser=false): Promise<void> {
     this.controllers.get(id)?.abort()
     await this.running.get(id)?.catch(() => undefined)
+    if(byUser) {
+      this.store.notesStatus(id,this.store.get(id).insights ? 'completed' : 'failed','Generation cancelled. Saved meeting content is retained; generate again to retry.')
+      this.store.db.prepare('DELETE FROM notes_queue WHERE meetingId=?').run(id)
+      this.changed()
+    }
   }
   async cancelForUser(id:string):Promise<void> {
     await this.cancel(id)
@@ -163,7 +168,7 @@ export class MeetingNotesService {
       if (result.status === 'completed' && result.insights) {
         this.progress(id,{stage:'saving',completed:0,total:null,message:'Saving summary, notes, decisions and actions…'})
         if(section==='notes') result.insights.notes=discussionNotes(result.insights.notes ?? [],detail.insights?.decisions.map(item=>item.text) ?? [],detail.actions)
-        this.store.replaceInsights(id, result.insights, provider.name, provider.model, result.sources, options, settings.notesLanguage)
+        this.store.replaceInsights(id, result.insights, provider.name, provider.model, result.sources, options, 'en')
         this.store.db.prepare("DELETE FROM postprocess_chunks WHERE meetingId=? AND stage='notes'").run(id)
         this.progress(id,{stage:'completed',completed:1,total:1,message:'Requested meeting notes sections saved.'})
       }

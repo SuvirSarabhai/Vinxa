@@ -40,7 +40,7 @@ function deferred<T>() {
 export class SidecarOperationError extends Error {}
 
 export function installedSpeechModel(resourcesPath: string, model: string): string | undefined {
-  if (!['base.en', 'base', 'small', 'tiny.en'].includes(model)) return
+  if (!['base.en', 'base', 'small', 'small.en', 'tiny.en', 'large-v3'].includes(model)) return
   const complete = (directory: string) => ['model.bin', 'config.json', 'tokenizer.json'].every(file => existsSync(join(directory, file)))
   const bundled = join(resourcesPath, 'sidecar', 'models', model)
   if (complete(bundled)) return bundled
@@ -63,7 +63,7 @@ export function resolveSidecarRuntime(paths: { appPath: string; resourcesPath: s
     const modelPath = join(paths.resourcesPath, 'sidecar', 'models', model)
     return { command: bundled, args: [], env: {
       HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1',
-      ...(!process.env.VINXA_SPEECH_MODEL_PATH && ['base.en', 'base', 'small', 'tiny.en'].includes(model) && existsSync(join(modelPath, 'model.bin'))
+      ...(!process.env.VINXA_SPEECH_MODEL_PATH && ['base.en', 'base', 'small', 'tiny.en', 'large-v3'].includes(model) && existsSync(join(modelPath, 'model.bin'))
         ? { VINXA_SPEECH_MODEL_PATH: modelPath } : {})
     } }
   }
@@ -125,7 +125,7 @@ export class SidecarManager {
   private lifetime = new AbortController()
   private firstReady = deferred<void>()
   private readyWaiters = new Set<ReturnType<typeof deferred<void>>>()
-  private pending = new Map<string, { type: SidecarControl['type']; resolve: () => void; reject: (e: Error) => void; timer?: ReturnType<typeof setTimeout> }>()
+  private pending = new Map<string, { type: SidecarControl['type']; revision?: number; resolve: () => void; reject: (e: Error) => void; timer?: ReturnType<typeof setTimeout> }>()
   private lifecycleRequests = 0
   private healthGraceUntil = 0
   private stopOperation?: Promise<void>
@@ -155,6 +155,12 @@ export class SidecarManager {
   }
 
   get ready(): boolean { return this.available && !this.stopping && !this.permanent }
+
+  async reconfigure(revision: number, fingerprint: string, timeoutMs = this.options.requestMs ?? 5000): Promise<void> {
+    if (!this.standby || !this.ready) throw new SidecarOperationError('Reconfigure requires a prepared, idle speech service.')
+    if (!Number.isInteger(timeoutMs) || timeoutMs < 10 || timeoutMs > 30000) throw new SidecarOperationError('Invalid reconfigure timeout.')
+    await this.request('reconfigure', { revision, fingerprint }, timeoutMs)
+  }
 
   async prewarm(model = 'base.en', language: string | null = 'en'): Promise<void> {
     this.standby = true
@@ -346,7 +352,12 @@ export class SidecarManager {
                 event.clock.serverSendMs, performance.now()))
               if (event.requestId) {
                 const request = this.pending.get(event.requestId)
-                if (request) { clearTimeout(request.timer); this.pending.delete(event.requestId); request.resolve() }
+                if (request) {
+                  if (request.type === 'reconfigure' && event.reconfigure?.revision !== request.revision) return
+                  clearTimeout(request.timer); this.pending.delete(event.requestId)
+                  if (request.type === 'reconfigure' && !event.reconfigure?.ok) request.reject(new SidecarOperationError(event.reconfigure?.error || 'Speech configuration was rejected.'))
+                  else request.resolve()
+                }
               }
               const markReady = (): void => {
                 if (!current() || this.stopping) return
@@ -433,7 +444,7 @@ export class SidecarManager {
     const lifecycle = !['ping', 'clock-sync', 'clock-set'].includes(type)
     if (lifecycle) this.lifecycleRequests++
     const operation = new Promise<void>((resolve, reject) => {
-      const pending = { type, resolve, reject, timer: undefined as ReturnType<typeof setTimeout> | undefined }
+      const pending = { type, revision: type === 'reconfigure' ? fields.revision as number : undefined, resolve, reject, timer: undefined as ReturnType<typeof setTimeout> | undefined }
       const expired = (): void => {
         if (type === 'ping' && (this.lifecycleRequests || performance.now() < this.healthGraceUntil)) {
           pending.timer = setTimeout(expired, this.lifecycleRequests ? timeout : Math.max(1, this.healthGraceUntil - performance.now()))

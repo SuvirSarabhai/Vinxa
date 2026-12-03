@@ -21,20 +21,20 @@ export function createAIProvider(selection: AISelection, key: string | undefined
 /** One immutable provider/model/credential snapshot for every section and chunk in a job. */
 export class AIProcessingOrchestrator {
   constructor(private readonly settings: AIProviderSettingsStore, private readonly timeoutMs: number,
-    private readonly fetcher = (provider: AISelection['provider']) => networkGuard.aiFetcher(provider)) {}
+    private readonly fetcher = (provider: AISelection['provider'], consent: boolean) => networkGuard.aiFetcher(provider, false, consent)) {}
   resolve(): NotesProvider {
     const selection = this.settings.selection(), identity = this.settings.identity()
-    const current = (): boolean => this.settings.identity() === identity && (selection.provider === 'ollama' || selection.cloudConsent)
+    const current = (): boolean => selection.provider === 'ollama' || selection.cloudConsent
     const key = selection.provider === 'ollama' ? undefined : this.settings.key(selection.provider)
-    const target = createAIProvider(selection, key, this.timeoutMs, this.fetcher(selection.provider), current)
+    const target = createAIProvider(selection, key, this.timeoutMs, this.fetcher(selection.provider, selection.cloudConsent), current)
     const assertCurrent = (): void => { if (!current()) throw new ProviderUnavailable('AI provider configuration changed or cloud processing is disabled. Retry using the current AI Provider settings.') }
-    return { name: target.name, model: target.model,
+    return { name: target.name, model: target.model, contextTokens: target.contextTokens, outputTokens: target.outputTokens,
       available: async signal => { assertCurrent(); return target.available(signal) },
       generate: async request => {
         assertCurrent()
         if(selection.provider!=='ollama')this.settings.recordConsent(selection,'meeting-insights-request-authorized')
         try { const result = await target.generate(request); assertCurrent(); return result }
-        catch (error) { if (error instanceof ProviderAuthenticationError) this.settings.invalidate(selection.provider); throw error }
+        catch (error) { if (error instanceof ProviderAuthenticationError && this.settings.identity() === identity) this.settings.invalidate(selection.provider); throw error }
       }
     }
   }

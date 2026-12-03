@@ -68,7 +68,7 @@ async function start(mode: 'mic' | 'system' | 'both') {
       ? new Promise(() => {}) : Promise.resolve({ response: 0 }))
   const owner = { isDestroyed: () => false }
   const { startCaptureTest } = await import('./capture-test')
-  const test = await startCaptureTest(owner as any, mode)
+  const test = await startCaptureTest(owner as any, mode, { sessionId: 'explicit-diagnostic-consent', hasConsent: () => true })
   return { test: test!, owner }
 }
 
@@ -182,7 +182,7 @@ describe('capture coordinator source isolation', () => {
       expect(mic.length).toBe(44)
       expect(system.length).toBe(44)
       const { startCaptureTest } = await import('./capture-test')
-      const again = await startCaptureTest({ isDestroyed: () => false } as any, 'both')
+      const again = await startCaptureTest({ isDestroyed: () => false } as any, 'both', { sessionId: 'explicit-diagnostic-consent', hasConsent: () => true })
       expect(again).toBeUndefined()
       expect(await readFile(join(directory, 'microphone.wav'))).toEqual(mic)
       expect(await readFile(join(directory, 'system_audio.wav'))).toEqual(system)

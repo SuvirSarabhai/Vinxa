@@ -79,7 +79,8 @@ export function createDeepgramBackend(window?: BrowserWindow,
         networkGuard.authorizeDeepgram(settings.mode === 'online')
         const stream = new DeepgramStream({ source, meetingId: id, key,
           personalMic: source === 'mic' && config!.microphoneMode !== 'shared',
-          url: deepgramUrl(tuning.language, tuning.hotwords),
+          ...(source === 'mic' ? { permitsMicrophoneEpoch: (epoch: number) => vinxaMicrophone.permitsEpoch(epoch) } : {}),
+              url: deepgramUrl(tuning.language, tuning.hotwords),
           transcript: segment => { if(generation===cloudGeneration)events?.transcript(segment) },
           notice:message=>{if(generation===cloudGeneration)events?.notice(message)},
           failure: message => {if(generation===cloudGeneration)cloudFailure(message)} })

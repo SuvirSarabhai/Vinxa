@@ -1,10 +1,15 @@
 import { ipcRenderer } from 'electron'
+import { z } from 'zod'
 import { overlayDragSchema, phase2Channels, phase2CommandSchema, phase2SnapshotSchema } from '../shared/phase2'
 import type { Phase2Api } from '../shared/phase2'
 import { meetingAudioChannels, meetingAudioDiscoverySchema, meetingTargetSchema, meetingBrowserRequestSchema } from '../shared/meeting-audio'
 
 export function createPhase2Api(): Phase2Api {
   return {
+    async acknowledgeConsent(config) {
+      return z.object({ sessionId: z.string().uuid(), token: z.string().uuid() }).strict().nullable().parse(
+        await ipcRenderer.invoke(phase2Channels.command, phase2CommandSchema.parse({ type: 'consent-ack', config, consent: true })))
+    },
     async discoverMeetingAudio() {
       return meetingAudioDiscoverySchema.parse(await ipcRenderer.invoke(meetingAudioChannels.discover))
     },

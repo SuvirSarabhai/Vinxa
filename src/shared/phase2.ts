@@ -3,6 +3,7 @@ import { attributionSchema, speakerViewSchema, type Attribution } from './diariz
 import { recordingConfigSchema, recordingStateSchema, transcriptSegmentSchema } from './schemas'
 import { meetingAudioStatusSchema, type MeetingAudioDiscovery, type MeetingTarget } from './meeting-audio'
 import { microphoneStateSchema } from './microphone'
+import { appearanceSchema, runtimeSettingsSchema } from './runtime-settings'
 import type { RecordingConfig, RecordingState, TranscriptSegment, AudioSourceName, AudioFrameMetadata } from './contracts'
 
 export const recordingEngineSchema = z.object({ ready: z.boolean(), message: z.string(), captureWhilePreparing: z.boolean().optional(),
@@ -31,10 +32,13 @@ export const defaultHotkeys = {
 }
 
 export const phase2CommandSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('appearance'), value: appearanceSchema }).strict(),
+  z.object({ type: z.literal('retry-setting'), key: z.string().min(1).max(80) }).strict(),
+  z.object({ type: z.literal('consent-ack'), config: recordingConfigSchema, consent: z.literal(true) }).strict(),
   z.object({ type: z.literal('toggle-microphone-mute') }).strict(),
   z.object({ type: z.literal('ack-mic-disclosure') }).strict(),
   z.object({ type: z.literal('start') }).strict(),
-  z.object({ type: z.literal('confirm'), config: recordingConfigSchema, consent: z.literal(true) }).strict(),
+  z.object({ type: z.literal('confirm'), config: recordingConfigSchema, consent: z.literal(true), consentToken: z.string().uuid() }).strict(),
   z.object({ type: z.literal('cancel') }).strict(),
   z.object({ type: z.literal('pause-resume') }).strict(),
   z.object({ type: z.literal('select-microphone'), deviceId: z.string().min(1).max(512) }).strict(),
@@ -83,7 +87,8 @@ export const phase2SnapshotSchema = sessionSnapshotSchema.extend({
   opacity: z.number().min(0.5).max(1),
   engine: recordingEngineSchema,
   meetingAudio: meetingAudioStatusSchema.optional(),
-  microphone: microphoneStateSchema.optional(), microphoneDisclosure: z.boolean().optional()
+  microphone: microphoneStateSchema.optional(), microphoneDisclosure: z.boolean().optional(),
+  runtimeSettings: runtimeSettingsSchema.optional()
 })
 
 export type Phase2Command = z.infer<typeof phase2CommandSchema>
@@ -93,6 +98,7 @@ export type Hotkeys = z.infer<typeof hotkeysSchema>
 export type HotkeyAction = keyof Hotkeys
 
 export interface Phase2Api {
+  acknowledgeConsent(config: RecordingConfig): Promise<{ sessionId: string; token: string } | null>
   discoverMeetingAudio(): Promise<MeetingAudioDiscovery>
   launchMeetingBrowser(browser: 'chrome' | 'edge', url: string): Promise<MeetingTarget>
   dragOverlay(phase: OverlayDragPhase): void
@@ -128,6 +134,8 @@ export interface RecordingBackend {
 }
 
 export const consentStatementVersion = 'phase2-v1'
+export const recordingConsentTitle = 'Before You Start Recording'
+export const recordingConsentBody = 'Vinxa is about to record and transcribe this meeting to generate meeting notes, summaries, decisions and action items. Depending on your recording and AI processing settings, audio and transcript information may be processed locally or sent to configured cloud service providers. Please ensure that all required meeting participants have been informed and have provided their necessary consent before recording begins.'
 export const announcement = 'I would like to use Vinxa to record microphone and meeting audio locally for a transcript and meeting notes. Please confirm your consent.'
 export const demoAnnouncement = 'I am demonstrating Vinxa using a written sample transcript. No microphone or meeting audio is being recorded.'
 

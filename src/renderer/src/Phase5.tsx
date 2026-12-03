@@ -1,14 +1,16 @@
+import { AudioToTranscript } from './ui/AudioToTranscript'
+import { SettingStatus, useAppliedSetting } from './ui/SettingStatus'
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import type { Phase5Request, Phase5Result } from '../../shared/phase5'
 import { timestamp } from './ui/session'
-import { AskVinxa } from './ui/AskVinxa'
 import { useModuleLoading } from './ui/Loading'
 import { SalesforceSettings } from './ui/SalesforceSettings'
 
 /** Shared tools content, embedded in the main workspace sidebar navigation. */
 export function Phase5Tools({ embedded = false, demo = false }: { embedded?: boolean; demo?: boolean }) {
   const [overview, setOverview] = useState<Phase5Result | null>(null)
+  useAppliedSetting('meeting-detection', async () => { setOverview(await window.vinxaPhase5.request({ type:'overview' })) })
   const [detail, setDetail] = useState<Phase5Result | null>(null)
   const [id, setId] = useState('')
   const [busy, setBusy] = useState(false)
@@ -58,6 +60,7 @@ export function Phase5Tools({ embedded = false, demo = false }: { embedded?: boo
     {error && <p className="error message" role="alert">{error}</p>}
     <p role="status">{busy ? 'Working…' : message}</p>
     <p className="muted">Use Transcription and AI Provider in the sidebar to configure processing.</p>
+    <AudioToTranscript />
     <fieldset disabled={busy}>
       <legend>Saved session tools</legend>
       <label>Meeting <select value={id} onChange={e => setId(e.target.value)}><option value="">Choose a meeting</option>
@@ -87,13 +90,12 @@ export function Phase5Tools({ embedded = false, demo = false }: { embedded?: boo
         <button disabled={!id} onClick={() => void run({ type: 'cluster', id })}>Cluster selected meeting</button>
       </section>
       <SalesforceSettings meetingId={id}/>
-      <AskVinxa meetings={overview?.meetings ?? []}/>
-      <section className="panel"><h2>Meeting detection</h2>
+      <section className="panel"><h2>Meeting detection</h2><SettingStatus name="meeting-detection" />
         <label className="check"><input type="checkbox" checked={overview?.detecting ?? false} onChange={e => void run({ type: 'detect', enabled: e.target.checked })} />Offer recording when a meeting is detected</label>
         <p>Zoom/Teams use call-window hints. Chrome, Edge and Firefox meeting tabs require accessible Leave and microphone controls. Inaccessible, localized or background browser calls may be missed. Manual Start remains available; consent is always required.</p>
       </section>
-      <section className="panel"><h2>Encrypted local storage</h2><p>{overview?.encryption ?? 'Checking Windows EFS…'}</p>
-        <p>EFS requires a supported Windows edition and NTFS volume. Back up your encryption certificate with cipher /x. Exports are outside the profile’s protection.</p>
+      <section className="panel"><h2>Encrypted local storage</h2><SettingStatus name="encryption" /><p>{overview?.encryption ?? 'Checking Windows EFS…'}</p>
+        <p>EFS requires a supported Windows edition and NTFS volume. Back up your encryption certificate with cipher /x. Custom recording folders and exports are outside the profile’s protection.</p>
         <button onClick={() => void run({ type: 'encryption' })}>Enable EFS on next launch</button>
       </section>
 

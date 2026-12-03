@@ -47,6 +47,10 @@ retention/reset acceptance and the explicit remaining encryption/review gaps.
 [4 December fixes and executed test/build results](validation-fixes-2026-12-04.md)
 records the follow-up verification of the reported failures.
 
+[Main integration and dependency remediation](main-integration-and-security-2026-12-04.md)
+records the combined-branch migration, patched build dependencies and executed
+integration checks.
+
 Planned documents:
 
 - `PRD.md` - target user, moment, non-goals, success measures, and mentor sign-off.

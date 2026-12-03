@@ -9,7 +9,7 @@ import sys
 import uuid
 
 
-MODELS = ("base.en", "base", "small", "tiny.en")
+MODELS = ("base.en", "base", "small", "tiny.en", "large-v3")
 MODEL_FILES = ("model.bin", "config.json", "tokenizer.json", "preprocessor_config.json",
                "vocabulary.json", "vocabulary.txt", "LICENSE", "README.md")
 SPEAKER_MODEL_SHA256 = "98daf9bcf1c8abf3db374fec4c27a5eda7c58705bb3f180d057b085a72a88bb5"

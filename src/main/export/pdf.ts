@@ -17,7 +17,7 @@ export function meetingHtml(input:MeetingDetail):string {
  '<section><h2>Summary</h2><p>'+e(d.insights?.summary??'Notes are not available.')+'</p></section>'+
  '<section><h2>Notes</h2>'+(notes.map(note=>'<h3>'+clean(note.title)+'</h3><ul>'+note.bullets.map(b=>'<li>'+clean(b.text)+'</li>').join('')+'</ul>').join('')||'<p>No separate discussion points were recorded.</p>')+'</section>'+
  '<section><h2>Decisions</h2>'+(d.insights?.decisions.length ? '<ul>'+d.insights.decisions.map(x=>'<li>'+clean(x.text)+'</li>').join('')+'</ul>' : '<p>No confirmed decisions were recorded.</p>')+'</section>'+
- '<section><h2>Actions</h2>'+(d.actions.length ? '<ul>'+d.actions.map(x=>'<li>['+(x.status==='done'?'x':' ')+'] '+clean(actionSentence(x))+'</li>').join('')+'</ul>' : '<p>No action items were recorded.</p>')+'</section>'+
+ '<section><h2>Actions</h2>'+(d.actions.length ? '<ul>'+d.actions.map(x=>'<li>['+(x.status==='done'?'x':' ')+'] '+e(actionSentence({...x,task:recordText(x.task,Object.values(d.speakers))}))+'</li>').join('')+'</ul>' : '<p>No action items were recorded.</p>')+'</section>'+
  (d.bookmarks?.length?'<section><h2>Bookmarks</h2><ul>'+d.bookmarks.map(b=>'<li>['+elapsed(b.atMs)+'] '+e(b.note)+'</li>').join('')+'</ul></section>':'')+
  '<section class="transcript"><h2>Transcript</h2>'+([...d.transcript].sort((a,b)=>a.startMs-b.startMs||a.endMs-b.endMs||a.id.localeCompare(b.id)).map(s=>'<p><time>['+elapsed(s.startMs)+']</time> <strong>'+e(transcriptSpeaker(s,d.speakers))+':</strong> '+e(s.text)+'</p>').join('')||'<p>No finalized transcript.</p>')+'</section>'
  return template.replace('{{CONTENT}}',content)

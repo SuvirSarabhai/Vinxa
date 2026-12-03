@@ -4,7 +4,7 @@ const { mkdir, mkdtemp, readFile, rm, writeFile } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { dirname, join, resolve } = require('node:path')
 const { _electron } = require('playwright-core')
-const { waitForSnapshot } = require('./smoke-helpers.cjs')
+const { waitForSnapshot, acceptRecordingConsentForFixture } = require('./smoke-helpers.cjs')
 
 async function waitForOverlay(desktop, predicate) {
   let latest
@@ -55,6 +55,7 @@ async function main() {
   }
   try {
     desktop = await _electron.launch({ executablePath, args, env: environment, timeout: 30000 })
+    await acceptRecordingConsentForFixture(desktop)
     desktop.on('window', observe)
     const page = await desktop.firstWindow()
     observe(page)
@@ -77,7 +78,7 @@ async function main() {
 
     const navigation = page.getByRole('navigation', { name: 'Main navigation' })
     assert.deepEqual((await navigation.getByRole('button').allTextContents()).map(text => text.trim()),
-      ['Home', 'Library', 'Transcription', 'AI Provider', 'Tools', 'Settings', 'Help'])
+      ['Home', 'Meetings', 'Transcription', 'AI Provider', 'Ask Vinxa', 'Tools', 'Settings', 'Help'])
     await navigation.getByRole('button', { name: 'Help', exact: true }).click()
     await page.getByRole('heading', { name: 'Getting started: onboarding guide', exact: true }).waitFor()
     await page.getByRole('heading', { name: 'Frequently asked questions', exact: true }).waitFor()
@@ -98,9 +99,9 @@ async function main() {
     assert.equal(await navigation.getByRole('button', { name: 'Tools', exact: true }).getAttribute('aria-current'), 'page')
     assert.equal(desktop.windows().length, windowsBeforeTools)
     await navigation.getByRole('button', { name: 'Home', exact: true }).click()
-    pass('seven sidebar pages; searchable Help guide/FAQ and honest demo states for Transcription, AI Provider and Tools')
+    pass('eight sidebar pages; searchable Help guide/FAQ and honest demo states for Transcription, AI Provider and Tools')
 
-    await page.getByRole('button', { name: 'Library', exact: true }).click()
+    await page.getByRole('button', { name: 'Meetings', exact: true }).click()
     await page.getByRole('heading', { name: 'No saved meetings yet' }).waitFor()
     assert.equal(await page.getByRole('searchbox').isDisabled(), true)
     await page.screenshot({ path: join(artifacts, 'library-empty.png'), fullPage: true })
@@ -136,9 +137,9 @@ async function main() {
     let setupCreated = desktop.waitForEvent('window')
     await page.getByRole('button', { name: 'Start demo', exact: true }).click()
     let setup = await setupCreated
-    await setup.getByRole('heading', { name: 'Prepare local session' }).waitFor()
+    await setup.getByRole('heading', { name: 'Before You Start Recording' }).waitFor()
     assert.equal(
-      await setup.getByRole('button', { name: 'Confirm and start demo', exact: true }).isDisabled(),
+      await setup.getByRole('button', { name: 'Agree and Start Recording', exact: true }).isDisabled(),
       true
     )
     assert.equal((await page.evaluate(() => window.vinxaPhase2.snapshot())).segments.length, 0)
@@ -163,11 +164,11 @@ async function main() {
     await page.getByRole('button', { name: 'Start demo', exact: true }).click()
     setup = await setupCreated
     await setup.getByRole('textbox', { name: 'Meeting title', exact: true }).fill('Stitch integration smoke')
-    await setup.getByRole('checkbox', { name: /I confirm that participants/ }).check()
+    await setup.getByRole('checkbox', { name: /I understand and confirm that I have obtained/ }).check()
     await setup.getByRole('checkbox', { name: /Include microphone/ }).uncheck()
     await setup.getByRole('checkbox', { name: /Include system audio/ }).uncheck()
     assert.equal(
-      await setup.getByRole('button', { name: 'Confirm and start demo', exact: true }).isDisabled(),
+      await setup.getByRole('button', { name: 'Agree and Start Recording', exact: true }).isDisabled(),
       true
     )
     await setup.getByRole('checkbox', { name: /Include microphone/ }).check()
@@ -177,7 +178,7 @@ async function main() {
     assert.match(await desktop.evaluate(({ clipboard }) => clipboard.readText()), /written sample transcript/)
     const overlayCreated = desktop.waitForEvent('window')
     await setup
-      .getByRole('button', { name: 'Confirm and start demo', exact: true })
+      .getByRole('button', { name: 'Agree and Start Recording', exact: true })
       .click({ noWaitAfter: true })
       .catch((error) => {
         if (!setup.isClosed()) throw error
@@ -345,7 +346,7 @@ async function main() {
     assert.equal(typeof finished.startedAtMs, 'number')
     assert.ok(finished.endedAtMs >= finished.startedAtMs)
     assert.equal(finished.pauses.length, 7)
-    await page.getByRole('button', { name: 'Library', exact: true }).click()
+    await page.getByRole('button', { name: 'Meetings', exact: true }).click()
     await page.getByRole('button', { name: 'View session', exact: true }).click()
     assert.equal(await page.locator('.segment').count(), 3)
     await page.getByRole('tab', { name: /Summary/ }).click()

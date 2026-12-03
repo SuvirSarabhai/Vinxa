@@ -26,7 +26,7 @@ export const aiConfigurationCommandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('enter-key'), provider: cloudProviderSchema }).strict(),
   z.object({ type: z.literal('remove-key'), provider: cloudProviderSchema }).strict(),
   z.object({ type: z.literal('open-key-page'), provider: cloudProviderSchema }).strict(),
-  z.object({ type: z.literal('models'), provider: aiProviderSchema }).strict(),
+  z.object({ type: z.literal('models'), provider: aiProviderSchema, cloudConsent: z.boolean().optional() }).strict(),
   z.object({ type: z.literal('test'), selection: aiSelectionSchema }).strict(),
   z.object({ type: z.literal('save'), selection: aiSelectionSchema }).strict()
 ])

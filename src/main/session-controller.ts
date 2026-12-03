@@ -26,6 +26,9 @@ export class SessionController {
   private listeners = new Set<() => void>()
   private readonly initial: SessionSnapshot
   private current: SessionSnapshot
+  private pendingSessionId?: string
+  private consentGrant?: { token: string; configuration: string }
+  private authorizedSessionId?: string
 
   constructor(
     private readonly backend: RecordingBackend,
@@ -42,7 +45,7 @@ export class SessionController {
     this.current = structuredClone(this.initial)
     backend.bindOwner?.({
       getState: () => this.current.state,
-      hasConsent: (sessionId) => this.current.sessionId === sessionId &&
+      hasConsent: (sessionId) => this.authorizedSessionId === sessionId && this.current.sessionId === sessionId &&
         ['recording', 'paused', 'stopping', 'processing'].includes(this.current.state)
     })
   }
@@ -58,6 +61,8 @@ export class SessionController {
       state: state === 'awaiting-consent' ? state : 'idle' }
     this.publish()
   }
+
+  refreshMode(): void { this.current.mode = this.backend.mode; this.publish() }
 
   getState(): RecordingState { return this.current.state }
   bookmarkMoment(): { id: string; atMs: number } {
@@ -89,6 +94,7 @@ export class SessionController {
     if (this.current.state === 'awaiting-consent') return true
     if (!['idle', 'completed', 'error', 'interrupted'].includes(this.current.state)) return false
     this.generation += 1
+    this.pendingSessionId = randomUUID(); this.consentGrant = undefined; this.authorizedSessionId = undefined
     this.current.consentRequest += 1
     this.announcementCopied = false
     this.current.error = null
@@ -103,17 +109,30 @@ export class SessionController {
   cancel(): void {
     if (this.current.state !== 'awaiting-consent' || this.disposed) return
     this.generation += 1
+    this.pendingSessionId = undefined; this.consentGrant = undefined
     this.current.busy = false
     this.transition('idle')
   }
 
-  async confirm(config: RecordingConfig, consent: boolean): Promise<void> {
+  acknowledgeConsent(config: RecordingConfig, consent: boolean): { sessionId: string; token: string } {
+    if (this.disposed || this.current.busy || this.current.state !== 'awaiting-consent' || !this.pendingSessionId) throw new Error('Open the recording consent dialog first.')
+    if (consent !== true) throw new Error('Explicit consent confirmation is required.')
+    const token = randomUUID()
+    this.consentGrant = { token, configuration: JSON.stringify(recordingConfigSchema.parse(config)) }
+    return { sessionId: this.pendingSessionId, token }
+  }
+
+  async confirm(config: RecordingConfig, consent: boolean, token?: string): Promise<void> {
     if (this.disposed || this.current.state !== 'awaiting-consent') throw new Error('Start a session before confirming consent.')
     if (this.current.busy) throw new Error('The session is already starting.')
     if (consent !== true) throw new Error('Consent is required before capture can start.')
     const validated = recordingConfigSchema.parse(config)
+    if (!this.pendingSessionId || !token || token !== this.consentGrant?.token || JSON.stringify(validated) !== this.consentGrant.configuration) {
+      throw new Error('A valid, unused consent token is required before capture can start.')
+    }
+    this.consentGrant = undefined // Consumed before any asynchronous work or file creation.
     const generation = this.generation
-    const sessionId = randomUUID()
+    const sessionId = this.pendingSessionId
     this.current.busy = true
     this.current.error = null
     this.publish()
@@ -131,6 +150,7 @@ export class SessionController {
         if (!this.isCurrent(generation) || !this.hasState('awaiting-consent')) return
         this.current.config = validated
         this.current.sessionId = sessionId
+        this.authorizedSessionId = sessionId
         this.current.segments = []
         this.current.speakerAssignments = {}
         this.current.voiceSpeakers = []
@@ -277,6 +297,7 @@ export class SessionController {
   }
 
   dispose(): Promise<void> {
+    this.consentGrant = undefined; this.pendingSessionId = undefined; this.authorizedSessionId = undefined
     this.disposed = true
     this.generation += 1
     this.listeners.clear()
