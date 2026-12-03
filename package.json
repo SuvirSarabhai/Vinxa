@@ -25,7 +25,8 @@
     "mock:crm": "node scripts/mock-crm.cjs",
     "benchmark:notes": "node scripts/benchmark-notes.cjs",
     "sidecar:build": "node scripts/build-sidecar.cjs",
-    "package:win": "node scripts/build-sidecar.cjs && electron-vite build && electron-builder --win nsis portable"
+    "audio:build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-meeting-audio.ps1",
+    "package:win": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-meeting-audio.ps1 && node scripts/build-sidecar.cjs && electron-vite build && electron-builder --win nsis portable"
   },
   "dependencies": {
     "@electron-toolkit/preload": "^3.0.2",

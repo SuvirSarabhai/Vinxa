@@ -27,6 +27,8 @@ class CaptureProcessor extends AudioWorkletProcessor {
   private readonly micGain: number
   private encoder: PcmEncoder
   private previousLevels: Readonly<PcmLevels> | undefined
+  private micEpoch?: number
+  private micBlocked = false
 
   constructor(options: AudioWorkletNodeOptions = {}) {
     super()
@@ -35,9 +37,24 @@ class CaptureProcessor extends AudioWorkletProcessor {
     this.source = options.processorOptions?.source ?? sourceIds.mic
     if (this.source !== sourceIds.mic && this.source !== sourceIds.system) throw new Error('Unsupported PCM source')
     this.micGain = this.source === sourceIds.mic ? parseMicrophoneGain(options.processorOptions?.micGain) : 1
+    if (this.source === sourceIds.mic && options.processorOptions?.micState) {
+      this.micEpoch = options.processorOptions.micState.epoch
+      this.micBlocked = options.processorOptions.micState.micMuted || options.processorOptions.micState.blocked || !options.processorOptions.micState.micCaptureAvailable
+    }
     this.encoder = this.createEncoder()
     this.port.onmessage = ({ data }) => {
-      if (data.type === 'ack') this.outstanding = Math.max(0, this.outstanding - 1)
+      if (data.type === 'mic-state' && this.source === sourceIds.mic && Number.isSafeInteger(data.state?.epoch) &&
+        (this.micEpoch === undefined || data.state.epoch >= this.micEpoch)) {
+        const blocked = data.state.micMuted || data.state.blocked || !data.state.micCaptureAvailable
+        if (data.state.epoch !== this.micEpoch || blocked !== this.micBlocked) {
+          // Discard, never flush: partial Local PCM and resampler history cannot cross a mute boundary.
+          this.micEpoch = data.state.epoch; this.micBlocked = blocked
+          this.encoder = this.createEncoder(); this.outstanding = 0; this.producedFrames = 0
+          this.firstAudioTime = undefined; this.nextInputFrame = undefined; this.segmentFirstFrame = 0
+        }
+        this.port.postMessage({ type: 'mic-state-ack', epoch: this.micEpoch, blocked: data.state.blocked })
+      }
+      if (data.type === 'ack' && (this.micEpoch === undefined || data.micEpoch === this.micEpoch)) this.outstanding = Math.max(0, this.outstanding - 1)
       if (data.type === 'stop' && !this.stopped) {
         try {
           this.flushing = true
@@ -53,6 +70,8 @@ class CaptureProcessor extends AudioWorkletProcessor {
 
   process(inputs: Float32Array[][], outputs: Float32Array[][] = []): boolean {
     if (this.stopped) return false
+    // Earliest capture gate: no Local samples enter encoder/resampler buffers while muted.
+    if (this.source === sourceIds.mic && this.micBlocked) return true
     try {
       let channels = inputs[0] ?? []
       // An empty input is a valid graph quantum (including during track mute).
@@ -85,6 +104,7 @@ class CaptureProcessor extends AudioWorkletProcessor {
       const sequence = this.producedFrames++
       this.outstanding++
       this.port.postMessage({ type: 'frame', frame,
+        ...(this.micEpoch === undefined ? {} : { micEpoch: this.micEpoch }),
         ...(this.diagnostics ? { diagnostics: { sequence, producedSamples: this.producedFrames * 1600 } } : {}),
         ...(this.timed ? { timing: { sequence,
           audioTime: (this.firstAudioTime ?? 0) + (sequence - this.segmentFirstFrame) / 10,

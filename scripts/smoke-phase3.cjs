@@ -15,6 +15,8 @@ async function main() {
   const id = randomUUID()
   const config = {title:'Persistence acceptance fixture',microphoneEnabled:true,systemAudioEnabled:true,microphoneDeviceId:null}
   const store = new MeetingStore(profile)
+  // Seed an unavailable legacy model to verify migration and failed-regeneration retention.
+  store.setSetting('notes', JSON.stringify({ ollamaModel: 'missing-acceptance-model' }))
   store.create(id,config,Date.now()-60000)
   store.saveFinal({id:'first',meetingId:id,source:'system',speakerId:null,text:'We agreed to review the beta.',startMs:1000,endMs:2000,isFinal:true})
   store.saveFinal({id:'second',meetingId:id,source:'mic',speakerId:null,text:'I will run the tests tomorrow.',startMs:3000,endMs:4000,isFinal:true})
@@ -64,7 +66,7 @@ async function main() {
     await page.getByRole('tab',{name:'Decisions',exact:true}).click()
     await page.getByText('Review the beta',{exact:false}).waitFor()
     await page.getByRole('button',{name:'Settings',exact:true}).click()
-    await page.getByRole('textbox',{name:'Ollama model',exact:true}).fill('missing-acceptance-model')
+    assert.equal(await page.getByRole('combobox',{name:'AI provider',exact:true}).count(),1)
     await page.getByRole('button',{name:'Save notes settings',exact:true}).click()
     await page.getByText('Notes settings saved.',{exact:true}).waitFor()
     const privacy = await page.evaluate(()=>window.vinxaMeetings.settings())

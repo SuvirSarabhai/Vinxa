@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { topicNoteSchema } from './intelligence'
+import { captureModeSchema } from './meeting-audio'
 
 export const audioSourceSchema = z.enum(['mic', 'system'])
 export const recordingStateSchema = z.enum([
@@ -25,7 +26,9 @@ export const transcriptSegmentSchema = z.object({
 export const recordingConfigSchema = z.object({
   title: z.string().trim().min(1), microphoneEnabled: z.boolean(),
   systemAudioEnabled: z.boolean(), microphoneDeviceId: z.string().nullable(),
-  microphoneMode: z.enum(['isolated', 'shared']).optional()
+  microphoneMode: z.enum(['isolated', 'shared']).optional(),
+  captureMode: captureModeSchema.optional(),
+  meetingTargetId: z.string().min(1).max(160).nullable().optional()
 }).strict().refine((config) => config.microphoneEnabled || config.systemAudioEnabled, {
   message: 'Select at least one audio source'
 })
@@ -45,6 +48,7 @@ export const captureFrameDiagnosticsSchema = z.object({
   rendererFrames: z.number().int().nonnegative(), ipcFrames: z.number().int().nonnegative()
 }).strict()
 export const audioFrameMetadataSchema = z.object({
+  micEpoch: samplePosition.optional(),
   startSample: samplePosition, sequence: samplePosition.max(4294967295).optional(),
   captureTimeMs: z.number().finite().optional(), captureErrorMs: z.number().finite().nonnegative().optional(),
   sampleCount: z.literal(1600).optional(), captureKind: z.enum(['render-estimate', 'replay']).optional()
@@ -80,6 +84,7 @@ export const sidecarErrorSchema = z.object({
   generation: samplePosition.nullable()
 }).strict()
 const transcriptEvent = {
+  micEpoch: samplePosition.optional(),
   ...sessionIdentity, id: z.string().min(1).max(160), source: audioSourceSchema,
   text: z.string().max(8000), startMs: milliseconds, endMs: milliseconds, timing: transcriptTimingSchema.optional()
 }
@@ -94,6 +99,7 @@ export const sidecarEventSchema = z.discriminatedUnion('type', [
 })
 const controlIdentity = { ...sessionIdentity, requestId: z.string().uuid() }
 export const sidecarControlSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('mic-state'), ...controlIdentity, epoch: samplePosition, muted: z.boolean() }).strict(),
   z.object({ type: z.literal('clock-sync'), ...controlIdentity, clientSendMs: z.number().finite() }).strict(),
   z.object({ type: z.literal('clock-set'), ...controlIdentity, offsetMs: z.number().finite(),
     uncertaintyMs: z.number().finite().nonnegative() }).strict(),

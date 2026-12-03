@@ -11,6 +11,7 @@ import { Phase5Tools } from './Phase5'
 import { AudioCard, ModeBadge, SessionControls, ShortcutHints, StatusBadge } from './ui/SessionWidgets'
 import { useDuration, useSession } from './ui/session'
 import type { CommandHandler } from './ui/session'
+import { MicrophoneControl } from './ui/MicrophoneControl'
 
 function CopyLines({ snapshot, command }: { snapshot: Phase2Snapshot; command: CommandHandler }) {
   const [copied, setCopied] = useState(false)
@@ -72,6 +73,7 @@ function Overlay({
           </button>
         )}
       </header>
+      <div className="overlay-mic-row"><MicrophoneControl snapshot={snapshot} command={command} /></div>
       {snapshot.collapsed ? (
         <div className="collapsed-controls">
           <SessionControls snapshot={snapshot} command={command} busy={busy} compact />

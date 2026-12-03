@@ -5,8 +5,10 @@ import { librarySchema, meetingDetailSchema, meetingIdSchema, meetingCommandSche
 import type { MeetingsApi } from '../shared/meetings'
 import { searchQuerySchema, searchResultsSchema, exportRequestSchema, fileResultSchema, phase4StatusSchema } from '../shared/phase4'
 import { z } from 'zod'
+import { aiProviderChannel, aiConfigurationCommandSchema, aiConfigurationResultSchema } from '../shared/ai-provider'
 export function createMeetingsApi(): MeetingsApi {
   return {
+    async aiProvider(command) { return aiConfigurationResultSchema.parse(await ipcRenderer.invoke(aiProviderChannel, aiConfigurationCommandSchema.parse(command))) },
     async search(query) { return searchResultsSchema.parse(await ipcRenderer.invoke(ipcChannels.meetingsSearch, searchQuerySchema.parse(query))) },
     async exportMeeting(input) { return fileResultSchema.parse(await ipcRenderer.invoke(ipcChannels.meetingsExport, exportRequestSchema.parse(input))) },
     async deleteMeeting(id) { return z.object({cancelled:z.boolean()}).parse(await ipcRenderer.invoke(ipcChannels.meetingsDelete, meetingIdSchema.parse(id))) },

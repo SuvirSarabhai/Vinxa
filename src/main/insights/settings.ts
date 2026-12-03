@@ -1,5 +1,6 @@
 import { notesSettingsSchema, settingsUpdateSchema, settingsViewSchema } from '../../shared/meetings'
 import type { MeetingStore } from '../db/repository'
+import { AIProviderSettingsStore } from './ai-settings'
 export interface KeyEncryption {
   isEncryptionAvailable(): boolean
   encryptString(value: string): Buffer
@@ -10,7 +11,8 @@ export function savedNotesSettings(store: MeetingStore) {
   return notesSettingsSchema.parse(raw ? JSON.parse(raw) : {})
 }
 export class NotesSettingsStore {
-  constructor(private readonly store: MeetingStore, private readonly encryption: KeyEncryption) {}
+  readonly ai: AIProviderSettingsStore
+  constructor(private readonly store: MeetingStore, private readonly encryption: KeyEncryption) { this.ai = new AIProviderSettingsStore(store, encryption) }
   get() {
     return settingsViewSchema.parse({ ...savedNotesSettings(this.store),
       apiKeyConfigured: Boolean(this.store.setting('openai-key')) })

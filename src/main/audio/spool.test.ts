@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
 import { MeetingAudioSpool } from './spool'
+import { vinxaMicrophone } from './microphone-state'
 vi.mock('node:fs/promises', async importOriginal => {
   const actual = await importOriginal<typeof fs>()
   return { ...actual, open: vi.fn(actual.open) }
@@ -16,6 +17,30 @@ async function setup(mic = true, system = true) {
 }
 afterEach(async () => { vi.restoreAllMocks(); for (const dir of folders.splice(0)) await rm(dir, { recursive: true, force: true }) })
 describe('meeting audio files', () => {
+  it('discards queued old Local epochs and writes no muted Local audio while Remote continues on the same WAV timeline', async () => {
+    await vinxaMicrophone.setMicMuted(false)
+    const spool = await setup(), epoch = vinxaMicrophone.snapshot().epoch
+    // The first write is already issued while unmuted. Hold its completion so a second is pending.
+    let release!: () => void
+    const barrier = new Promise<void>(resolve => { release = resolve })
+    const outputs = (spool as any).outputs
+    const file = outputs.get('mic').file
+    const write = file.write.bind(file)
+    vi.spyOn(file, 'write').mockImplementationOnce(async (...args: unknown[]) => { await barrier; return write(...args) })
+    const committed = spool.append('mic', new Uint8Array(3200).fill(1), { micEpoch: epoch, startSample: 0 })
+    await Promise.resolve()
+    const pending = spool.append('mic', new Uint8Array(3200).fill(2), { micEpoch: epoch, startSample: 1600 })
+    await vinxaMicrophone.setMicMuted(true)
+    await spool.append('mic', new Uint8Array(3200).fill(3), { micEpoch: vinxaMicrophone.snapshot().epoch, startSample: 3200 })
+    await spool.append('system', new Uint8Array(3200).fill(4), { startSample: 3200 })
+    release(); await committed; await pending
+    await vinxaMicrophone.setMicMuted(false)
+    await spool.append('mic', new Uint8Array(3200).fill(5), { micEpoch: vinxaMicrophone.snapshot().epoch, startSample: 6400 })
+    const paths = await spool.finalize(), data = await readFile(paths.microphoneAudioPath!)
+    expect(data.subarray(44 + 3200, 44 + 12800).every(byte => byte === 0)).toBe(true)
+    expect(data.subarray(44 + 12800).every(byte => byte === 5)).toBe(true)
+    expect((await readFile(paths.systemAudioPath!)).subarray(44 + 6400).every(byte => byte === 4)).toBe(true)
+  })
   it('writes separate valid WAVs and preserves pause gaps and sample counts', async () => {
     const spool = await setup()
     await spool.append('mic', new Uint8Array(3200).fill(1), { startSample: 1600 })

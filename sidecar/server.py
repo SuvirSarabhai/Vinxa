@@ -66,6 +66,7 @@ class SidecarServer:
         self.keep_alive = self.standby = False
         self.clock_offset = None
         self.clock_uncertainty = 0
+        self._mic_task = None
 
     @property
     def port(self):
@@ -102,6 +103,11 @@ class SidecarServer:
                                        "generation": self.generation if authenticated else None}))
 
     async def _close_pipeline(self, flush=False):
+        if self._mic_task:
+            if not flush:
+                self._mic_task.cancel()
+            await asyncio.gather(self._mic_task, return_exceptions=True)
+            self._mic_task = None
         if self._boot:
             self._boot.cancel()
             await asyncio.gather(self._boot, return_exceptions=True)
@@ -280,7 +286,22 @@ class SidecarServer:
                     await socket.send(encode_event(self.session.status_event(control["requestId"])))
                 elif self.pipeline is not None and self.pipeline.ready:
                     kind = control["type"]
-                    if kind in ("source-start", "source-gap"):
+                    if kind == "mic-state":
+                        # A slow/failed Local VAD must never hold up Remote socket ingestion.
+                        previous, pipeline = self._mic_task, self.pipeline
+                        async def apply_mic_policy(command, previous, pipeline):
+                            try:
+                                if previous:
+                                    await previous
+                                await pipeline.microphone_state(command["epoch"], command["muted"])
+                                await socket.send(encode_event(self.session.status_event(command["requestId"])))
+                            except asyncio.CancelledError:
+                                raise
+                            except Exception:
+                                await self._error(socket, "MIC_STATE_FAILED", "Vinxa Microphone policy could not be applied", True, True)
+                        self._mic_task = asyncio.create_task(apply_mic_policy(control, previous, pipeline))
+                        continue
+                    elif kind in ("source-start", "source-gap"):
                         await self.pipeline.anchor(control["source"], control["startSample"], control.get("droppedSamples", 0),
                                                    discontinuity=kind == "source-gap")
                         self.session.status = "listening"

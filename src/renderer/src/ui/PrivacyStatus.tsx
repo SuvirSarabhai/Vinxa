@@ -22,8 +22,9 @@ export function PrivacyStatus({snapshot,command}:{snapshot:Phase2Snapshot;comman
   {error&&<p role="alert" className="error">{error}</p>}
   {!status&&!error&&<p role="status">Checking services…</p>}
   {status&&<>
-   <p><strong>{status.localOnly?'Local-only':snapshot.mode === 'online' ? 'Cloud speech enabled; notes configured separately' : 'Cloud notes enabled'}</strong> · Selected provider: {status.provider}</p>
-   <p>{status.localOnly?'App requests outside loopback are blocked. Speech and local notes run on this laptop.':snapshot.mode === 'online' ? 'Selected audio is sent to Deepgram for speech processing. Notes use the separately selected provider. Audio and transcripts are also saved locally.' : 'Only transcript text and notes instructions can be sent to OpenAI. Audio stays on this laptop.'}</p>
+   <p><strong>{status.provider === 'ollama' ? 'Local meeting insights' : 'Cloud meeting insights'}</strong> · Selected provider: {status.provider}</p>
+   <p>{status.provider === 'ollama' ? 'Meeting insights use local Ollama.' : 'Meeting transcript text and insight instructions are sent to the selected cloud AI provider.'} This selection applies to Summary, Notes, Decisions and Actions.</p>
+   <p>{snapshot.mode === 'online' ? 'Cloud speech: selected audio is sent to Deepgram for transcription and speaker labeling. Audio and transcripts are also saved locally.' : 'Offline speech: transcription runs on this laptop.'} Speech and other integrations keep their separate settings.</p>
    <p>Blocked external requests: {status.blocked} · Allowed cloud requests: {status.allowedCloud}</p>
    <p className="field-help">Counters persist across restarts and count request attempts, not successful responses. They exclude local requests and do not monitor other applications.</p>
    <p>{snapshot.engine.message}</p><p>{status.providerMessage}</p>

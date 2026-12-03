@@ -279,7 +279,7 @@ async function main() {
     // Windows can round between physical pixels and DIP at fractional scaling.
     // Permit only that small rounding difference, then verify usable controls.
     await waitForOverlay(desktop, (state) => !state.maximized && !state.minimized &&
-      Math.abs(state.content.height - 130) <= 2)
+      Math.abs(state.content.height - 180) <= 2)
     const compactControls = await overlay.locator('.collapsed-controls').boundingBox()
     assert.ok(compactControls, 'Compact controls must be present')
     const compactViewport = await overlay.evaluate(() => ({ width: innerWidth, height: innerHeight }))

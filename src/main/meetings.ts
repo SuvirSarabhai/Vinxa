@@ -1,4 +1,4 @@
-import { ipcMain, safeStorage, dialog, app } from 'electron'
+import { ipcMain, safeStorage, dialog, app, shell } from 'electron'
 import { withDiarization } from './diarization/backend'
 import { DiarizationStore } from './diarization/store'
 import { refineSpeakers } from './diarization/refine'
@@ -20,8 +20,10 @@ import { markInterrupted,recoverMeeting } from './recovery'
 import { installedSpeechModel } from './sidecar-manager'
 import { settingsUpdateSchema } from '../shared/meetings'
 import { DiskSpace } from './disk-space'
-import { OllamaNotesProvider } from './insights/ollama'
-import { OpenAINotesProvider } from './insights/openai'
+import { AIProcessingOrchestrator } from './insights/ai-orchestrator'
+import { AIProviderConfiguration } from './insights/ai-configuration'
+import { enterAPIKey } from './insights/key-dialog'
+import { aiProviderChannel, aiConfigurationCommandSchema } from '../shared/ai-provider'
 import { withRecordingPriority } from './insights/recording-priority'
 import { editIntelligence, reviewIntelligence, undoIntelligence } from './db/intelligence'
 import { MeetingRefinement } from './refinement'
@@ -34,6 +36,8 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
   markInterrupted(store)
   const settings = new NotesSettingsStore(store, safeStorage)
   networkGuard.configure(()=>{const value=settings.get();return value.provider==='openai'&&value.cloudEnabled},store)
+  networkGuard.configureAI(() => settings.ai.selection())
+  const aiConfiguration = new AIProviderConfiguration(settings.ai, enterAPIKey, url => shell.openExternal(url), undefined, () => settings.get().timeoutSeconds * 1000)
   let queued: ReturnType<typeof setImmediate> | undefined
   let disposed = false
   const diarizationLifetime = new AbortController()
@@ -96,10 +100,17 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
     })
   })
   handle(ipcChannels.notesRetryPending,()=>{queue.retry()})
+  handle(aiProviderChannel, async input => {
+    const command = aiConfigurationCommandSchema.parse(input)
+    try { return await aiConfiguration.execute(command) }
+    finally { if (['save', 'remove-key', 'test', 'models'].includes(command.type)) changed() }
+  })
   handle(ipcChannels.privacyStatus,async()=>{
-    const value=settings.get(),cloud=value.provider==='openai'&&value.cloudEnabled
-    const provider=value.provider==='ollama'?new OllamaNotesProvider(value.ollamaModel,5000):new OpenAINotesProvider(value.openaiModel,()=>settings.key(),()=>cloud,5000)
-    const availability=await provider.available().catch(()=>({available:false,message:'Notes provider configuration is unavailable.'}))
+    const value=settings.ai.selection(),cloud=value.provider!=='ollama'&&value.cloudConsent
+    const availability=await Promise.resolve().then(() => {
+      if(value.provider!=='ollama'&&!settings.ai.view().profiles[value.provider].connected)return {available:false,message:'Cloud AI provider is not verified. Reconnect and Test Connection in AI Provider settings.'}
+      return new AIProcessingOrchestrator(settings.ai,5000).resolve().available()
+    }).catch(()=>({available:false,message:'AI provider configuration is unavailable. Reconnect in AI Provider settings.'}))
     return {localOnly:!cloud && recording.mode !== 'online',provider:value.provider,...networkGuard.status(),
       pendingNotes:(store.db.prepare("SELECT COUNT(*) AS count FROM meetings WHERE notesStatus IN ('pending','processing') AND id NOT IN (SELECT meetingId FROM deletion_jobs)").get() as {count:number}).count,
       providerMessage:availability.message??(availability.available?'Notes provider is ready.':'Notes provider is unavailable.'),storageWarning:disk.warning,storageLocation:disk.location}
@@ -217,6 +228,7 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
     },
     async close() {
       disposed = true
+      aiConfiguration.close()
       diarizationLifetime.abort()
       disk.close()
       if (queued) clearImmediate(queued)

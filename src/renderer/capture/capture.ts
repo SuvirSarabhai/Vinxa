@@ -4,6 +4,7 @@ import { sourceIds } from '../../shared/contracts'
 import { clockEstimate } from '../../shared/frame-protocol'
 import { audioSourceSchema } from '../../shared/schemas'
 import workletUrl from './worklet.ts?worker&url'
+import type { MicrophoneState } from '../../shared/microphone'
 
 declare global { interface Window { vinxaCapture: CaptureBridge } }
 
@@ -30,7 +31,27 @@ let flushTimer: ReturnType<typeof setTimeout> | undefined
 const bridge = window.vinxaCapture
 const parameters = new URLSearchParams(globalThis.location?.search ?? '')
 const source = audioSourceSchema.parse(parameters.get('source') ?? 'mic')
+let micState: MicrophoneState | undefined
+const subscriptions: (() => void)[] = []
+function applyMicState(state: MicrophoneState): void {
+  if (source !== 'mic' || (micState && state.epoch < micState.epoch)) return
+  const changed = !micState || state.epoch !== micState.epoch || state.blocked !== micState.blocked || state.micCaptureAvailable !== micState.micCaptureAvailable
+  micState = state
+  if (changed) { firstFrameSample = undefined; firstAudioTime = undefined }
+  worklet?.port.postMessage({ type: 'mic-state', state })
+}
 const unsubscribe = bridge.onStop(() => stop())
+if (source === 'mic' && parameters.get('micPolicy') === '1') {
+  const off = bridge.onMicrophoneState?.(applyMicState)
+  if (off) subscriptions.push(off)
+  const check = bridge.onMicrophoneCheck?.(async () => {
+    const track = stream?.getAudioTracks()[0]
+    if (!track || track.readyState === 'ended') return false
+    try { return (await navigator.mediaDevices.enumerateDevices()).some(device => device.kind === 'audioinput' && device.deviceId === track.getSettings().deviceId) }
+    catch { return false }
+  })
+  if (check) subscriptions.push(check)
+}
 
 function stop(error: string | null = null): void {
   errorMessage ??= error
@@ -56,6 +77,7 @@ async function finish(): Promise<void> {
   await context?.close().catch(() => {})
   await writes
   unsubscribe()
+  subscriptions.forEach(off => off())
   await bridge.finished({ error: errorMessage, paddedSamples: errorMessage ? 0 : paddedSamples })
 }
 
@@ -78,6 +100,7 @@ async function deviceChanged(): Promise<void> {
 async function start(): Promise<void> {
   try {
     const micGain = source === 'mic' ? parseMicrophoneGain(parameters.get('micGain') ?? undefined) : 1
+    if (source === 'mic' && parameters.get('micPolicy') === '1') applyMicState(await bridge.microphoneState!())
     console.info('[vinxa-capture] requesting stream')
     stream = source === 'mic'
       ? await navigator.mediaDevices.getUserMedia({
@@ -123,6 +146,7 @@ async function start(): Promise<void> {
       audioToRendererMs = performance.now() - context.currentTime * 1000
     }
     worklet = new AudioWorkletNode(context, 'vinxa-capture', { processorOptions: { source: sourceIds[source], micGain,
+      ...(micState ? { micState } : {}),
       ...(parameters.get('diagnostics') === '1' ? { diagnostics: true } : {}),
       ...(bridge.clockSync ? { timed: true } : {}) } })
     worklet.onprocessorerror = () => stop(`${source} audio processing failed`)
@@ -131,6 +155,9 @@ async function start(): Promise<void> {
       if (data.diagnostics && data.type !== 'frame') console.info('[vinxa-capture] diagnostics ' +
         JSON.stringify({ ...data.diagnostics, rendererFrames, ipcFrames }))
       if (data.type === 'frame') {
+        if (source === 'mic' && micState && (data.micEpoch !== micState.epoch || micState.micMuted || micState.blocked || !micState.micCaptureAvailable)) {
+          worklet?.port.postMessage({ type: 'ack', micEpoch: data.micEpoch }); return
+        }
         rendererFrames++
         const receivedFrames = rendererFrames
         const captureTimeMs = data.timing ? data.timing.audioTime * 1000 + audioToRendererMs + rendererToMainMs : undefined
@@ -141,6 +168,7 @@ async function start(): Promise<void> {
         const observedClockResidualMs = data.timing && context
           ? Math.abs(performance.now() - context.currentTime * 1000 - audioToRendererMs) : 0
         const metadata = data.timing ? {
+          ...(data.micEpoch === undefined ? {} : { micEpoch: data.micEpoch }),
           sequence: data.timing.sequence,
           startSample: firstFrameSample! + Math.round((data.timing.audioTime - firstAudioTime!) * 16000),
           captureTimeMs, captureErrorMs: data.timing.errorMs + clockErrorMs + observedClockResidualMs, sampleCount: 1600 as const,
@@ -148,15 +176,20 @@ async function start(): Promise<void> {
         } : undefined
         writes = writes.then(async () => {
           if (errorMessage) return
+          if (source === 'mic' && micState && (data.micEpoch !== micState.epoch || micState.micMuted || micState.blocked || !micState.micCaptureAvailable)) {
+            worklet?.port.postMessage({ type: 'ack', micEpoch: data.micEpoch }); return
+          }
           try {
             ipcFrames++
             if (data.diagnostics) await bridge.frame(data.frame, metadata,
               { ...data.diagnostics, rendererFrames: receivedFrames, ipcFrames })
             else if (metadata) await bridge.frame(data.frame, metadata)
             else await bridge.frame(data.frame)
-            worklet?.port.postMessage({ type: 'ack' })
+            worklet?.port.postMessage({ type: 'ack', ...(data.micEpoch === undefined ? {} : { micEpoch: data.micEpoch }) })
           } catch { stop(`Could not deliver ${source} audio to the recording service`) }
         })
+      } else if (data.type === 'mic-state-ack') {
+        void bridge.microphoneAck?.(data.epoch, data.blocked)
       } else if (data.type === 'gap') {
         console.warn('[vinxa-capture] audio graph interruption ' + JSON.stringify({
           missingInputFrames: data.missingInputFrames, sampleRate: data.sampleRate, recovery: data.recovery

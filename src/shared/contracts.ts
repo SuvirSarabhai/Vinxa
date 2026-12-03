@@ -1,4 +1,5 @@
 import type { z } from 'zod'
+import type { MicrophoneState } from './microphone'
 import type {
   audioSourceSchema, fixtureCommandSchema, fixtureStatusSchema, meetingInsightsSchema,
   recordingConfigSchema, recordingStateSchema, sidecarConfigSchema, sidecarEventSchema,
@@ -46,6 +47,10 @@ export const sourceIds = { mic: 0, system: 1 } as const
 export type CaptureFrameDiagnostics = z.infer<typeof captureFrameDiagnosticsSchema>
 
 export interface CaptureBridge {
+  microphoneState?(): Promise<MicrophoneState>
+  onMicrophoneState?(listener: (state: MicrophoneState) => void): () => void
+  microphoneAck?(epoch: number, blocked: boolean): Promise<void>
+  onMicrophoneCheck?(listener: () => Promise<boolean>): () => void
   clockSync?(clientSendMs: number): Promise<{ mainReceiveMs: number; mainSendMs: number; sessionStartMs: number }>
   ready(deviceId?:string): Promise<void>
   frame(frame: ArrayBuffer, metadata?: AudioFrameMetadata, diagnostics?: CaptureFrameDiagnostics): Promise<void>

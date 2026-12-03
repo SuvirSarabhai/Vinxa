@@ -18,6 +18,11 @@ import type { MeetingStore } from './db/repository'
 import { saveConsent } from './consent-log'
 import { installMeetings } from './meetings'
 import { installPhase5 } from './phase5/install'
+import { discoverMeetingAudio, launchMeetingBrowser } from './audio/meeting-targets'
+import { meetingAudioStatus, subscribeMeetingAudio } from './audio/meeting-audio-state'
+import { meetingAudioChannels, meetingBrowserRequestSchema } from '../shared/meeting-audio'
+import { vinxaMicrophone } from './audio/microphone-state'
+import { microphoneMuteHotkey } from '../shared/microphone'
 
 function statusIcon(red: number, green: number, blue: number): Electron.NativeImage {
   const size = 16
@@ -64,6 +69,7 @@ export function installPhase2(
   let dragOrigin: { cursorX: number; cursorY: number; windowX: number; windowY: number } | undefined
   const userData = app.getPath('userData')
   const settingsFile = join(userData, 'phase2-hotkeys.json')
+  let microphoneDisclosure = store?.setting('aud01-disclosure-seen') !== 'true'
   const idleIcon = nativeImage.createFromPath(app.isPackaged
     ? join(process.resourcesPath, 'tray.ico')
     : join(app.getAppPath(), 'resources', 'tray.ico'))
@@ -90,7 +96,8 @@ export function installPhase2(
     return {
       ...session, error: session.error ?? commandError, busy: session.busy || settingsBusy,
       revision, ready, hotkeys: { ...hotkeys }, activeHotkeys: shortcuts.active(),
-      hotkeyErrors: [...hotkeyErrors], collapsed, opacity, engine
+      hotkeyErrors: [...hotkeyErrors], collapsed, opacity, engine, meetingAudio: meetingAudioStatus(),
+      microphone: vinxaMicrophone.snapshot(), microphoneDisclosure
     }
   }
 
@@ -121,10 +128,12 @@ export function installPhase2(
       }
       if (!window.webContents.isDestroyed()) window.webContents.send(phase2Channels.changed, value)
     }
-    const nextMenuStatus = JSON.stringify([ready, engine.ready, engine.captureWhilePreparing, value.busy, value.state])
+    const nextMenuStatus = JSON.stringify([ready, engine.ready, engine.captureWhilePreparing, value.busy, value.state, value.microphone])
     if (menuStatus === nextMenuStatus) return
     menuStatus = nextMenuStatus
     tray.setContextMenu(Menu.buildFromTemplate([
+      { label: value.microphone?.micMuted || value.microphone?.blocked ? 'Unmute Vinxa Microphone' : 'Mute Vinxa Microphone',
+        click: () => run({ type: 'toggle-microphone-mute' }) },
       { label: 'Start', enabled: ready && (engine.ready || !!engine.captureWhilePreparing) && !value.busy && ['idle', 'completed', 'error'].includes(value.state), click: () => run({ type: 'start' }) },
       { label: value.state === 'paused' ? 'Resume' : 'Pause', enabled: active && !value.busy, click: () => run({ type: 'pause-resume' }) },
       { label: 'Stop', enabled: ready && (active || value.state === 'awaiting-consent'), click: () => run({ type: 'stop' }) },
@@ -179,8 +188,8 @@ export function installPhase2(
     // Minimum size uses window coordinates; setContentSize requests the usable
     // client area. Do not add a measured title-bar delta to the minimum: Windows
     // converts native constraints separately, which can prevent shrinking.
-    overlay.setMinimumSize(440, collapsed ? 130 : 360)
-    overlay.setContentSize(Math.max(440, content.width), collapsed ? 130 : expandedHeight)
+    overlay.setMinimumSize(440, collapsed ? 180 : 360)
+    overlay.setContentSize(Math.max(440, content.width), collapsed ? 180 : expandedHeight)
   }
 
   function rememberExpandedHeight(): void {
@@ -201,8 +210,8 @@ export function installPhase2(
     }
     overlayLoaded = false
     overlay = createWindow('overlay', {
-      title: 'Vinxa Transcript', width: 600, height: collapsed ? 130 : expandedHeight, useContentSize: true,
-      minWidth: 440, minHeight: collapsed ? 130 : 360,
+      title: 'Vinxa Transcript', width: 600, height: collapsed ? 180 : expandedHeight, useContentSize: true,
+      minWidth: 440, minHeight: collapsed ? 180 : 360,
       frame: true, titleBarStyle: 'default', autoHideMenuBar: true, icon: idleIcon,
       alwaysOnTop: true, resizable: true, minimizable: true, maximizable: true, closable: true, fullscreenable: true
     })
@@ -287,6 +296,9 @@ export function installPhase2(
     commandError = null
     try {
       switch (command.type) {
+        case 'toggle-microphone-mute': await vinxaMicrophone.toggleMicMuted(); break
+        case 'ack-mic-disclosure':
+          store?.setSetting('aud01-disclosure-seen', 'true'); microphoneDisclosure = false; break
         case 'start':
           if (!engine.ready && !engine.captureWhilePreparing) throw new Error(engine.message)
           if (controller.requestStart()) showSetup()
@@ -372,6 +384,26 @@ export function installPhase2(
     publish()
   })
   const unsubscribeEngine = backend.onEngine?.((value) => { engine = value; publish() })
+  const unsubscribeMeetingAudio = subscribeMeetingAudio(publish)
+  let lastMicEpoch = vinxaMicrophone.snapshot().epoch
+  const unsubscribeMicrophone = vinxaMicrophone.subscribe(() => {
+    const state = vinxaMicrophone.snapshot()
+    if (state.epoch !== lastMicEpoch) { lastMicEpoch = state.epoch; controller.discardMicrophonePartials() }
+    publish()
+  })
+  const authorizeMeetingAudio = (event: Electron.IpcMainInvokeEvent): void => {
+    if (!windows().some(window => window.webContents.mainFrame === event.senderFrame)) throw new Error('Untrusted meeting audio sender.')
+  }
+  ipcMain.handle(meetingAudioChannels.discover, async event => {
+    authorizeMeetingAudio(event)
+    return discoverMeetingAudio()
+  })
+  ipcMain.handle(meetingAudioChannels.launch, async (event, payload: unknown) => {
+    authorizeMeetingAudio(event)
+    if (controller.getState() !== 'awaiting-consent') throw new Error('Open Recording Setup before launching a meeting browser.')
+    const request = meetingBrowserRequestSchema.parse(payload)
+    return launchMeetingBrowser(request.browser, request.url)
+  })
 
   void (async () => {
     try {
@@ -387,6 +419,10 @@ export function installPhase2(
     }
     try { shortcuts.apply(hotkeys) } catch (error) {
       hotkeyErrors.push(error instanceof Error ? error.message : 'Hotkeys could not be registered. Use the tray menu.')
+    }
+    if (!shortcuts.registerIndependent(microphoneMuteHotkey, () => run({ type: 'toggle-microphone-mute' }))) {
+      const message = `${microphoneMuteHotkey} is unavailable for Vinxa Microphone mute. Use the overlay or tray control.`
+      console.warn(message); hotkeyErrors.push(message); controller.announce(message)
     }
     ready = true
     publish()
@@ -404,6 +440,10 @@ export function installPhase2(
     dragOrigin = undefined
     unsubscribe()
     unsubscribeEngine?.()
+    unsubscribeMeetingAudio()
+    unsubscribeMicrophone()
+    ipcMain.removeHandler(meetingAudioChannels.discover)
+    ipcMain.removeHandler(meetingAudioChannels.launch)
     shortcuts.dispose()
     if (bookmarkShortcut) globalShortcut.unregister('Ctrl+Alt+B')
     try { await controller.dispose() }

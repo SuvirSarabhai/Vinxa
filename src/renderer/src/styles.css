@@ -201,6 +201,26 @@ small,
   background: #f5f5f0;
   color: var(--muted);
 }
+.capture-method {
+  max-width: 110px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-transform: none;
+  line-height: 1.2;
+}
+.vinxa-mic-control { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.vinxa-mic-control button { font-size: 11px; min-height: 30px; }
+.vinxa-mic-control > span { font-size: 10px; color: var(--muted); }
+.vinxa-mic-control.mic-is-muted button { color: #991b1b; background: #fee2e2; border-color: #fca5a5; }
+.vinxa-mic-control.mic-is-muted > span { color: #991b1b; font-weight: 600; }
+.overlay-mic-row { padding: 0 14px; flex-shrink: 0; }
+.mic-disclosure { margin: 12px 0; font-size: 12px; line-height: 1.5; }
+.mic-disclosure summary { cursor: pointer; font-weight: 600; }
+.overlay-drag .status {
+  min-width: 0;
+  white-space: normal;
+  flex-wrap: wrap;
+}
 .status-dot {
   display: inline-block;
   width: 6px;

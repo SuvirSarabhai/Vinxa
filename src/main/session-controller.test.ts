@@ -23,6 +23,18 @@ function harness(saveConsent = vi.fn<(record: ConsentRecord) => Promise<void>>()
 }
 
 describe('SessionController', () => {
+  it('discards only uncommitted Local captions at a mute boundary and retains committed text and Remote captions', async () => {
+    const target = harness(); target.controller.requestStart(); await target.controller.confirm(config, true)
+    const base = { meetingId: target.sessionId(), speakerId: 'you', text: 'saved words', startMs: 0, endMs: 100 }
+    target.events().transcript({ ...base, id: 'committed', source: 'mic', isFinal: true })
+    target.events().transcript({ ...base, id: 'local-preview', source: 'mic', isFinal: false })
+    target.events().transcript({ ...base, id: 'remote-preview', source: 'system', isFinal: false })
+    const committed = target.controller.snapshot().segments[0]
+    target.controller.discardMicrophonePartials()
+    expect(target.controller.snapshot().segments.map(segment => segment.id)).toEqual(['committed', 'remote-preview'])
+    expect(target.controller.snapshot().segments[0]).toEqual(committed)
+    expect(target.controller.getState()).toBe('recording'); expect(target.backend.stop).not.toHaveBeenCalled()
+  })
   it('reports capture as starting until the backend confirms devices are running', async () => {
     const target = harness()
     let entered!: () => void, finish!: () => void
