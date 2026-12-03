@@ -1,5 +1,5 @@
 import { SpeechConnection } from './speech-connection'
-import { app, BrowserWindow, dialog, ipcMain, Menu, Tray, session } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, Tray, session, protocol } from 'electron'
 import { MeetingStore } from './db/repository'
 import { savedNotesSettings } from './insights/settings'
 import { networkGuard } from './network-guard'
@@ -14,6 +14,8 @@ import type { CaptureTestMode } from './audio/capture-test'
 import type { RecordingBackend } from '../shared/phase2'
 import { applyRequestedEncryption } from './phase5/encryption'
 import { applySpeechTuning } from './phase5/speech'
+
+protocol.registerSchemesAsPrivileged([{scheme:'vinxa-audio', privileges:{standard:true, secure:true, supportFetchAPI:true, stream:true}}])
 
 // UI smoke tests use an isolated profile so they cannot change real shortcuts
 // or consent receipts, or take over an already running development instance.

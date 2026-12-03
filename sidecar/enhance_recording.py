@@ -26,7 +26,7 @@ def parent_closed():
 
 def enhance(request, model_factory=None, progress=lambda *_: None):
     model_name = request['model']
-    if model_name not in ('small.en', 'small'):
+    if model_name not in (('tiny.en', 'base.en', 'base', 'small', 'large-v3') if request.get('importAudio') else ('small.en', 'small')):
         raise ValueError('Enhancement requires small.en or small')
     if not request.get('inputs') or set(request['inputs']) - {'mic', 'system'}:
         raise ValueError('Invalid saved audio sources')
@@ -46,16 +46,24 @@ def enhance(request, model_factory=None, progress=lambda *_: None):
     output = []
     completed = 0
     for source, path in request['inputs'].items():
-        segments, _ = model.transcribe(path, language='en' if model_name == 'small.en' else None,
-                                       word_timestamps=True, beam_size=3)
-        for segment in segments:
-            if not segment.text.strip():
-                continue
-            output.append({'source': source, 'startMs': round(segment.start * 1000),
-                           'endMs': round(segment.end * 1000), 'text': segment.text.strip(),
-                           'words': [{'text': word.word, 'startMs': round(word.start * 1000),
-                                      'endMs': round(word.end * 1000)} for word in (segment.words or [])]})
-            progress(min(total, completed + min(lengths[source], segment.end)), total)
+        options = dict(language='en' if model_name.endswith('.en') else request.get('language'), word_timestamps=True, beam_size=3)
+        if request.get('hotwords'):
+            options['hotwords'] = request['hotwords']
+        from contextlib import ExitStack
+        with ExitStack() as policies:
+            if options['language'] == 'en-hi':
+                from .language_policy import restrict_languages
+                policies.enter_context(restrict_languages(model, ('en', 'hi')))
+                options.update(language='en', multilingual=True)
+            segments, _ = model.transcribe(path, **options)
+            for segment in segments:
+                if not segment.text.strip():
+                    continue
+                output.append({'source': source, 'startMs': round(segment.start * 1000),
+                               'endMs': round(segment.end * 1000), 'text': segment.text if request.get('importAudio') else segment.text.strip(),
+                               'words': [{'text': word.word, 'startMs': round(word.start * 1000),
+                                          'endMs': round(word.end * 1000)} for word in (segment.words or [])]})
+                progress(min(total, completed + min(lengths[source], segment.end)), total)
         completed += lengths[source]
         progress(completed, total)
     return {'model': model_name, 'segments': sorted(output, key=lambda s: (s['startMs'], s['endMs']))}

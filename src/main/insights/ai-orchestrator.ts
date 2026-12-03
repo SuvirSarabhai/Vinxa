@@ -28,7 +28,7 @@ export class AIProcessingOrchestrator {
     const key = selection.provider === 'ollama' ? undefined : this.settings.key(selection.provider)
     const target = createAIProvider(selection, key, this.timeoutMs, this.fetcher(selection.provider, selection.cloudConsent), current)
     const assertCurrent = (): void => { if (!current()) throw new ProviderUnavailable('AI provider configuration changed or cloud processing is disabled. Retry using the current AI Provider settings.') }
-    return { name: target.name, model: target.model,
+    return { name: target.name, model: target.model, contextTokens: target.contextTokens, outputTokens: target.outputTokens,
       available: async signal => { assertCurrent(); return target.available(signal) },
       generate: async request => {
         assertCurrent()

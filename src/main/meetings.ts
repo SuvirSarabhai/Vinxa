@@ -1,3 +1,7 @@
+import { AudioImport } from './audio-import'
+import { audioImportChannel } from '../shared/audio-import'
+import { audioResponse } from './meeting-playback'
+import { managedFiles } from './managed-files'
 import { ipcMain, safeStorage, dialog, app, shell } from 'electron'
 import { withDiarization } from './diarization/backend'
 import { DiarizationStore } from './diarization/store'
@@ -39,6 +43,20 @@ import { finishSpeakers } from './postprocess'
 import { refinementSettings } from './phase5/speech'
 
 export function installMeetings(window: BrowserWindow, recording: RecordingBackend, store: MeetingStore, onDeleted: (id: string) => void) {
+  const audioProtocol = window.webContents.session.protocol
+  audioProtocol.handle('vinxa-audio', async request => {
+    try {
+      const url = new URL(request.url)
+      const id = meetingIdSchema.parse(url.hostname)
+      if (request.method !== 'GET' || url.search || url.hash || !['/mic','/system'].includes(url.pathname)) return new Response(null, {status:400})
+      const meeting = store.meeting(id)
+      const path = url.pathname === '/mic' ? meeting.microphoneAudioPath : meeting.systemAudioPath
+      if (!path || deletionPending(store,id)) return new Response(null, {status:404})
+      const managed = await managedFiles(store.userData,id,[meeting.microphoneAudioPath,meeting.systemAudioPath])
+      if (!managed.files.includes(path)) return new Response(null, {status:404})
+      return await audioResponse(path,request)
+    } catch { return new Response(null, {status:404}) }
+  })
   markInterrupted(store)
   const settings = new NotesSettingsStore(store, safeStorage)
   networkGuard.configure(()=>{const value=settings.get();return value.provider==='openai'&&value.cloudEnabled},store)
@@ -112,6 +130,18 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
     channels.push(channel)
     ipcMain.handle(channel, (event, payload: unknown) => { trusted(event); return operation(payload) })
   }
+  handle(ipcChannels.notesCancel,async input=>{
+    const command=meetingCommandSchema.parse(input)
+    if(command.type!=='cancel-notes')throw new Error('Invalid generation cancellation request.')
+    await notes.cancel(command.id,true)
+    return store.get(command.id)
+  })
+  const audioImport=new AudioImport(window,store,storage,operation=>notes.runBackground(operation),changed)
+  handle(audioImportChannel,input=>{
+    const work=audioImport.command(input)
+    pendingOperations.add(work)
+    return work.finally(()=>pendingOperations.delete(work))
+  })
   handle(ipcChannels.meetingsList, () => store.list())
   handle(ipcChannels.meetingsRecover,input=>{
     const id=meetingIdSchema.parse(input)
@@ -229,7 +259,7 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
     handle(channel, async input => {
       const command = meetingCommandSchema.parse(input)
       if (command.type !== kind) throw new Error('Meeting command does not match its channel.')
-      if (command.type === 'refinement'||command.type==='enhancement') throw new Error('Transcript jobs have a separate command handler.')
+      if (command.type === 'refinement'||command.type==='enhancement'||command.type==='cancel-notes') throw new Error('Transcript jobs have a separate command handler.')
       if(operations.size||deletionPending(store,command.id))throw new Error('Another operation or deletion is pending for this meeting.')
       if (command.type === 'notes' && (priority.reserved || store.db.prepare("SELECT 1 FROM meetings WHERE recordingStatus IN ('recording','paused','stopping')").get())) {
         throw new Error('Stop the active recording before generating notes so the model does not slow live transcription.')
@@ -280,12 +310,13 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
     },
     async close() {
       disposed = true
+      audioProtocol.unhandle('vinxa-audio')
       aiConfiguration.close()
       diarizationLifetime.abort()
       disk.close()
       if (queued) clearImmediate(queued)
       channels.forEach(channel => ipcMain.removeHandler(channel))
-      try { await notes.close();await queue.close();await Promise.allSettled(pendingOperations) } finally { networkGuard.detach();store.close() }
+      try { await audioImport.cancel();await notes.close();await queue.close();await Promise.allSettled(pendingOperations) } finally { networkGuard.detach();store.close() }
     }
   }
 }

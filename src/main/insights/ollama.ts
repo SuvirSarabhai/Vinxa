@@ -6,11 +6,14 @@ import type { Fetcher } from './http'
 import { guardedFetch } from '../network-guard'
 const responseSchema = z.object({
   message: z.object({ content: z.string() }), done: z.literal(true),
+  done_reason: z.string().optional(),
   load_duration: z.number().nonnegative().optional(), prompt_eval_count: z.number().int().nonnegative().optional(),
   eval_count: z.number().int().nonnegative().optional()
 })
 export class OllamaNotesProvider implements NotesProvider {
   readonly name = 'ollama'
+  readonly contextTokens = 16384
+  readonly outputTokens = 4096
   constructor(readonly model: string, private readonly timeoutMs: number, private readonly fetcher: Fetcher = guardedFetch) {}
   async available(signal?: AbortSignal) {
     if (!this.model.trim()) return { available: false, message: 'Choose an installed Ollama model in Settings.' }
@@ -36,10 +39,11 @@ export class OllamaNotesProvider implements NotesProvider {
     const result = responseSchema.parse(await requestJson(this.fetcher, 'http://127.0.0.1:11434/api/chat', {
       method: 'POST', signal: request.signal, headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ model: this.model, stream: false, think: false, keep_alive: '5m',
-        format, options: { temperature: 0, num_predict: 4096 },
-        messages: [{ role: 'system', content: 'Return only the JSON required by the output schema. Use exact supporting transcript reference strings. Do not output atMs: the app assigns decision timestamps from those references. Keep notes concise; never invent missing evidence.\nRESPONSE SCHEMA\n' + JSON.stringify(format) },
+        format, options: { temperature: 0, num_predict: this.outputTokens, num_ctx: this.contextTokens },
+        messages: [{ role: 'system', content: 'Return only the JSON required by the output schema. Use exact supporting transcript reference strings. Do not output atMs: the app assigns decision timestamps from those references. Preserve substantive discussion detail; never invent missing evidence.\nRESPONSE SCHEMA\n' + JSON.stringify(format) },
           { role: 'user', content: request.prompt }] })
     }, this.timeoutMs))
+    if (result.done_reason === 'length') throw new Error('The model reached its output limit. Saved content is retained; retry with a model that can complete the report.')
     return { content: result.message.content, metrics: { durationMs: performance.now() - started,
       loadMs: result.load_duration === undefined ? undefined : result.load_duration / 1e6,
       inputTokens: result.prompt_eval_count, outputTokens: result.eval_count } }

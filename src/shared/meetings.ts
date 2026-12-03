@@ -65,6 +65,7 @@ export const settingsUpdateSchema = notesSettingsSchema.extend({
   apiKey: z.string().trim().min(1).max(512).optional(), clearApiKey: z.boolean().optional()
 })
 export const meetingCommandSchema = z.discriminatedUnion('type', [
+  z.object({type:z.literal('cancel-notes'),id:meetingIdSchema}).strict(),
   z.object({ type: z.literal('diarization'), id: meetingIdSchema, command: speakerCommandSchema }).strict(),
   z.object({type:z.literal('enhancement'),id:meetingIdSchema,action:z.enum(['start','cancel','select']),versionId:z.string().uuid().optional()}).strict(),
   z.object({ type: z.literal('refinement'), id: meetingIdSchema, action: z.enum(['start', 'retry', 'use-live', 'apply-reviewed']) }).strict(),
@@ -111,6 +112,8 @@ export interface ProviderResponse {
 export interface NotesProvider {
   readonly name: string
   readonly model: string
+  readonly contextTokens?: number
+  readonly outputTokens?: number
   available(signal?: AbortSignal): Promise<{ available: boolean; message?: string }>
   generate(request: NotesRequest): Promise<ProviderResponse>
 }
