@@ -10,6 +10,7 @@ vi.mock('./phase2', () => ({ installPhase2: fake.installPhase2 }))
 vi.mock('./audio/capture-test', () => ({ startCaptureTest: fake.capture }))
 vi.mock('./fixture-player', () => ({ FixturePlayer: class { stop() {} } }))
 vi.mock('electron', () => ({
+  protocol:{registerSchemesAsPrivileged:vi.fn()},
   session:{defaultSession:{webRequest:{onBeforeRequest:fake.intercept}}},
   app: { requestSingleInstanceLock: () => true, whenReady: () => Promise.resolve(),
     getAppPath: () => 'D:/test', getPath: () => 'D:/test', quit: fake.quit, exit: fake.exit,

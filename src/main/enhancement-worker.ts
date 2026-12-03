@@ -5,13 +5,15 @@ import {z} from 'zod'
 import {resolveSidecarRuntime} from './sidecar-manager'
 const time=z.number().finite().nonnegative()
 const word=z.object({text:z.string(),startMs:time,endMs:time}).refine(v=>v.endMs>=v.startMs)
-export const enhancementResultSchema=z.object({model:z.enum(['small.en','small']),segments:z.array(z.object({source:z.enum(['mic','system']),startMs:time,endMs:time,text:z.string().min(1).max(10000),words:z.array(word).optional()})).max(100000)})
+const workerResultSchema=z.object({model:z.enum(['small.en','small','tiny.en','base.en','base','large-v3']),segments:z.array(z.object({source:z.enum(['mic','system']),startMs:time,endMs:time,text:z.string().min(1).max(10000),words:z.array(word).optional()})).max(100000)})
   .refine(v=>v.segments.every(s=>s.endMs>=s.startMs),'Enhancement returned invalid timestamps.')
+export const enhancementResultSchema=workerResultSchema.refine(v=>['small.en','small'].includes(v.model),'Invalid enhancement model')
 export type EnhancementResult=z.infer<typeof enhancementResultSchema>
 export type EnhancementRunner=(request:{model:'small.en'|'small';modelPath:string;inputs:Partial<Record<'mic'|'system',string>>},signal:AbortSignal,progress:(processed:number,total:number)=>void)=>Promise<EnhancementResult>
-export const runEnhancementWorker:EnhancementRunner=async(request,signal,progress)=>{
+export const runEnhancementWorker:EnhancementRunner=(request,signal,progress)=>runSavedAudioWorker(request,signal,progress)
+export async function runSavedAudioWorker(request:{model:string;modelPath:string;inputs:Partial<Record<'mic'|'system',string>>;importAudio?:boolean;language?:string|null;hotwords?:string},signal:AbortSignal,progress:(processed:number,total:number)=>void):Promise<EnhancementResult>{
   signal.throwIfAborted()
-  const runtime=resolveSidecarRuntime({appPath:process.env.VINXA_SIDECAR_SOURCE || app.getAppPath(),resourcesPath:process.resourcesPath,packaged:app.isPackaged&&!process.env.VINXA_SIDECAR_SOURCE},process.env.VINXA_SIDECAR_PYTHON,'small')
+  const runtime=resolveSidecarRuntime({appPath:process.env.VINXA_SIDECAR_SOURCE || app.getAppPath(),resourcesPath:process.resourcesPath,packaged:app.isPackaged&&!process.env.VINXA_SIDECAR_SOURCE},process.env.VINXA_SIDECAR_PYTHON,request.model)
   return new Promise((resolve,reject)=>{
     const child=spawn(runtime.command,runtime.args.map(a=>a==='sidecar.server'?'sidecar.entrypoint':a).concat('--enhance'),{cwd:runtime.cwd,windowsHide:true,stdio:['pipe','pipe','pipe'],
       env:{...process.env,...runtime.env,HF_HUB_OFFLINE:'1',TRANSFORMERS_OFFLINE:'1',PYTHONIOENCODING:'utf-8'}})
@@ -30,7 +32,7 @@ export const runEnhancementWorker:EnhancementRunner=async(request,signal,progres
           if(result)throw new Error('Unexpected output')
           if(event.type==='progress'){
             const p=z.object({processedSeconds:time,totalSeconds:time}).refine(v=>v.processedSeconds<=v.totalSeconds).parse(event);progress(p.processedSeconds,p.totalSeconds)
-          }else if(event.type==='result')result=enhancementResultSchema.parse(event.result)
+          }else if(event.type==='result')result=workerResultSchema.parse(event.result)
           else throw new Error('Unexpected output')
         }catch{stop(new Error('Invalid enhancement result or progress.'))}
       }

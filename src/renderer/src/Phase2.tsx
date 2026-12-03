@@ -229,7 +229,7 @@ export function Phase2App() {
         <nav className="sidebar-nav" aria-label="Main navigation">
           {([
             { name: 'dashboard', label: 'Home', icon: 'dashboard' },
-            { name: 'library', label: 'Library', icon: 'library' },
+            { name: 'library', label: 'Meetings', icon: 'library' },
             { name: 'ask', label: 'Ask Vinxa', icon: 'search' },
             { name: 'tools', label: 'Tools', icon: 'tools' },
             { name: 'settings', label: 'Settings', icon: 'settings' }

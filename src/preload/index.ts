@@ -1,3 +1,4 @@
+import { audioImportChannel,audioImportCommandSchema,audioImportViewSchema } from '../shared/audio-import'
 import { contextBridge, ipcRenderer } from 'electron'
 import type { CaptureBridge, DesktopApi } from '../shared/contracts'
 import { createPhase2Api } from './phase2'
@@ -47,6 +48,7 @@ const desktopApi: DesktopApi = {
     return () => ipcRenderer.removeListener(ipcChannels.fixtureStatus, handler)
   }
 }
+contextBridge.exposeInMainWorld('vinxaAudioImport',{command:async(input:unknown)=>audioImportViewSchema.parse(await ipcRenderer.invoke(audioImportChannel,audioImportCommandSchema.parse(input)))})
 contextBridge.exposeInMainWorld('vinxaMeetings', createMeetingsApi())
 contextBridge.exposeInMainWorld('vinxaPhase5', createPhase5Api())
 

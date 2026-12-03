@@ -66,9 +66,14 @@ export class MeetingNotesService {
     return () => { if (!released) { released = true; this.recordingReservations-- } }
   }
   async drain(): Promise<void> { await Promise.all([...this.running.values(), ...this.background.values()]) }
-  async cancel(id: string): Promise<void> {
+  async cancel(id: string, byUser=false): Promise<void> {
     this.controllers.get(id)?.abort()
     await this.running.get(id)?.catch(() => undefined)
+    if(byUser) {
+      this.store.notesStatus(id,this.store.get(id).insights ? 'completed' : 'failed','Generation cancelled. Saved meeting content is retained; generate again to retry.')
+      this.store.db.prepare('DELETE FROM notes_queue WHERE meetingId=?').run(id)
+      this.changed()
+    }
   }
   async close(): Promise<void> {
     this.closing = true

@@ -5,7 +5,7 @@ export const ipcChannels = {
   notesEdit: 'notes:edit', notesReview: 'notes:review', notesUndo: 'notes:undo',
   refinementCommand: 'refinement:command',
   meetingsRecover: 'meetings:recover', privacyStatus: 'privacy:status', notesRetryPending: 'notes:retry-pending',
-  meetingsChanged: 'event:meetings-changed', actionUpdate: 'actions:update', notesGenerate: 'notes:generate',
+  meetingsChanged: 'event:meetings-changed', actionUpdate: 'actions:update', notesGenerate: 'notes:generate', notesCancel: 'notes:cancel',
   recordingStart: 'recording:start', recordingPause: 'recording:pause',
   recordingResume: 'recording:resume', recordingStop: 'recording:stop',
   meetingsList: 'meetings:list', meetingsGet: 'meetings:get', meetingsSearch: 'meetings:search',

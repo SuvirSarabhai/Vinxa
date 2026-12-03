@@ -40,6 +40,29 @@ def test_no_model_substitution_or_download():
         enhance(dict(model='base.en', inputs={}))
 
 
+def test_uploaded_audio_uses_selected_model_and_preserves_text_and_global_times(tmp_path):
+    path = tmp_path / 'upload.wav'
+    with wave.open(str(path), 'wb') as audio:
+        audio.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
+        audio.writeframes(b'\1\0' * 16000 * 65)
+    calls, events = [], []
+    class Model:
+        def __init__(self, model_path, **options):
+            assert model_path == 'selected-base'
+            assert options['local_files_only'] is True
+        def transcribe(self, filename, **options):
+            calls.append(options)
+            return iter([SimpleNamespace(start=i, end=i+.8, text=f' Original {i}.  ', words=[])
+                         for i in (0, 30, 64)]), None
+    result = enhance(dict(model='base', modelPath='selected-base', importAudio=True,
+                          inputs={'system': str(path)}, language='hi', hotwords='Vinxa'), Model,
+                     lambda done, total: events.append((done, total)))
+    assert calls[0]['language'] == 'hi' and calls[0]['hotwords'] == 'Vinxa'
+    assert [s['startMs'] for s in result['segments']] == [0, 30000, 64000]
+    assert result['segments'][-1]['text'] == ' Original 64.  '
+    assert events[-1] == (65, 65)
+
+
 def test_parent_pipe_closure_reaps_offline_worker():
     child = subprocess.Popen([sys.executable, '-c',
         'from sidecar.enhance_recording import parent_closed; parent_closed()'],

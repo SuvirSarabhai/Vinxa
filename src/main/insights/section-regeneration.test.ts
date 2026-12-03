@@ -27,6 +27,20 @@ function fixture(content:unknown){
   return {store,id,source,provider,service,settings}
 }
 
+it('cancels a running generation without losing saved content or silently retrying',async()=>{
+  const {store,id,provider,service}=fixture({})
+  const before=store.get(id).insights
+  provider.generate.mockImplementation(async request=>new Promise((_,reject)=>{
+    request.signal!.addEventListener('abort',()=>reject(new Error('Cancelled')),{once:true})
+  }))
+  const work=service.generate(id)
+  await vi.waitFor(()=>expect(provider.generate).toHaveBeenCalledOnce())
+  await service.cancel(id,true);await work
+  expect(store.get(id).insights).toEqual(before)
+  expect(store.get(id).meeting.notesStatus).toBe('completed')
+  expect(store.get(id).meeting.notesMessage).toContain('Generation cancelled')
+})
+
 it('generates notes from the transcript saved by refinement',async()=>{
   const {store,id,source,provider,settings}=fixture({summary:'The refined plan was discussed.',summarySourceId:'1'})
   const refinement={ensure:vi.fn(async()=>{

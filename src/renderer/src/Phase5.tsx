@@ -1,3 +1,4 @@
+import { AudioToTranscript } from './ui/AudioToTranscript'
 import { SettingStatus, useAppliedSetting } from './ui/SettingStatus'
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
@@ -46,6 +47,7 @@ export function Phase5Tools({ embedded = false, demo = false }: { embedded?: boo
       <p className="muted">Bookmarks, transcript evidence, and optional meeting features.</p></div></div>}
     {error && <p className="error message" role="alert">{error}</p>}
     <p role="status">{busy ? 'Working…' : message}</p>
+    <AudioToTranscript />
     <SpeechSettings />
     <fieldset disabled={busy}>
       <legend>Saved session tools</legend>
