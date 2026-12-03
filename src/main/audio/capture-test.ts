@@ -27,7 +27,8 @@ interface CaptureSource {
   diagnosticSequence?: number
 }
 
-export async function startCaptureTest(owner: BrowserWindow, mode: CaptureTestMode = 'mic'): Promise<{ stop(): Promise<void> } | undefined> {
+export async function startCaptureTest(owner: BrowserWindow, mode: CaptureTestMode, authorization: { sessionId: string; hasConsent(id: string): boolean }): Promise<{ stop(): Promise<void> } | undefined> {
+  if (!authorization.hasConsent(authorization.sessionId)) throw new Error('Confirm recording consent before starting an audio diagnostic.')
   const names: AudioSourceName[] = mode === 'both' ? ['mic', 'system'] : [mode]
   let micGain = 1
   try { if (names.includes('mic')) micGain = parseMicrophoneGain(process.env.VINXA_MIC_GAIN) }
@@ -36,14 +37,6 @@ export async function startCaptureTest(owner: BrowserWindow, mode: CaptureTestMo
       message: error instanceof Error ? error.message : 'Invalid microphone gain' })
     return
   }
-  const consent = await dialog.showMessageBox(owner, {
-    type: 'question', title: 'Audio capture test',
-    message: `Record ${names.join(' and ')} audio into separate local WAV files?`,
-    detail: `Microphone gain: ${micGain.toFixed(2)} (system gain stays 1.00). Tell participants before starting. Files stay in the selected local test directory on this computer. The test stops after 30 seconds. Existing files are preserved. System audio uses Windows default output; play a video or call through that output.`,
-    buttons: ['Cancel', 'Start audio test'], defaultId: 0, cancelId: 0
-  })
-  if (consent.response !== 1) return
-
   const directory = process.env.VINXA_CAPTURE_DIR
     ? resolve(process.env.VINXA_CAPTURE_DIR)
     : join(app.isPackaged ? app.getPath('userData') : app.getAppPath(), 'test_recordings')

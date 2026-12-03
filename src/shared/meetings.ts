@@ -31,6 +31,9 @@ export const refinementCandidateSchema = z.object({ mic: refinementCandidateSour
 export const refinementStatusSchema = z.object({ status: z.enum(['pending', 'running', 'completed', 'failed', 'skipped']), message: z.string(),
   candidate: refinementCandidateSchema.optional() })
 export const meetingDetailSchema = z.object({
+  enhancement:z.object({selectedVersionId:z.string().nullable(),canStart:z.boolean(),reason:z.string(),
+    versions:z.array(z.object({id:z.string(),kind:z.enum(['original','enhanced']),model:z.string(),status:z.enum(['processing','completed','failed','cancelled']),createdAt:timestamp,updatedAt:timestamp,processedSeconds:z.number(),totalSeconds:z.number(),error:z.string().nullable(),sourceUnknown:z.boolean()}))}).optional(),
+  participants: z.array(z.object({ speakerId: z.string(), source: audioSourceSchema, displayName: z.string().nullable(), name: z.string() })).optional(),
   meeting: meetingSchema, transcript: z.array(transcriptSegmentSchema),
   insights: meetingInsightsSchema.nullable(), actions: z.array(actionItemSchema),
   speakers: z.object({ mic: title, system: title }).catchall(z.string()),
@@ -45,7 +48,7 @@ export const librarySchema = z.object({
   stats: z.object({ totalMeetings: timestamp, pendingActions: timestamp }).strict()
 }).strict()
 export type LibraryData = z.infer<typeof librarySchema>
-export const speechModelSchema = z.enum(['default', 'tiny.en', 'base.en', 'base', 'small'])
+export const speechModelSchema = z.enum(['default', 'tiny.en', 'base.en', 'base', 'small', 'large-v3'])
 export const notesSettingsSchema = z.object({
   speechModel: speechModelSchema.default('default'),
   provider: z.enum(['ollama', 'openai']).default('ollama'),
@@ -63,9 +66,10 @@ export const settingsUpdateSchema = notesSettingsSchema.extend({
 })
 export const meetingCommandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('diarization'), id: meetingIdSchema, command: speakerCommandSchema }).strict(),
+  z.object({type:z.literal('enhancement'),id:meetingIdSchema,action:z.enum(['start','cancel','select']),versionId:z.string().uuid().optional()}).strict(),
   z.object({ type: z.literal('refinement'), id: meetingIdSchema, action: z.enum(['start', 'retry', 'use-live', 'apply-reviewed']) }).strict(),
   z.object({ type: z.literal('rename'), id: meetingIdSchema, title }).strict(),
-  z.object({ type: z.literal('speaker'), id: meetingIdSchema, source: audioSourceSchema, name: title }).strict(),
+  z.object({ type: z.literal('speaker'), id: meetingIdSchema, source: audioSourceSchema, speakerId: z.string().min(1).max(200).optional(), name: title }).strict(),
   z.object({ type: z.literal('action'), id: meetingIdSchema, actionId: z.string().uuid(), status: z.enum(['pending', 'done']) }).strict(),
   z.object({ type: z.literal('notes'), id: meetingIdSchema, section: intelligenceSectionSchema.or(z.literal('all')).optional(), replaceEdits: z.boolean().optional() }).strict(),
   z.object({ type: z.literal('edit'), id: meetingIdSchema, patch: intelligenceEditSchema }).strict(),
@@ -111,6 +115,8 @@ export interface NotesProvider {
   generate(request: NotesRequest): Promise<ProviderResponse>
 }
 export interface NoteSources {
+  decisionQuotes?: string[]
+  actionQuotes?: string[]
   summary: string | null
   decisions: string[]
   actions: string[]

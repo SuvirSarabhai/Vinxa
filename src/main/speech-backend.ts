@@ -8,8 +8,7 @@ import { RecordingCapture } from './audio/recording-capture'
 import { speechDiagnostics } from './speech-diagnostics'
 import { vinxaMicrophone } from './audio/microphone-state'
 
-export function createSpeechBackend(window: BrowserWindow): RecordingBackend {
-  const speech = getAppSpeech()
+export function createSpeechBackend(window: BrowserWindow, speech = getAppSpeech()): RecordingBackend {
   const unsubscribeMic = vinxaMicrophone.bind(state => speech?.manager.setMicrophoneState(state))
   void speech?.manager.setMicrophoneState(vinxaMicrophone.snapshot())
   let owner: RecordingOwner | undefined

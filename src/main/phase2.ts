@@ -2,20 +2,26 @@ import { SpeechConnection } from './speech-connection'
 import { createDeepgramBackend } from './deepgram-backend'
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, screen } from 'electron'
 import type { Tray } from 'electron'
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
-import { randomUUID } from 'node:crypto'
+import { readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
   announcement, onlineAnnouncement, defaultHotkeys, demoAnnouncement, hotkeysSchema,
-  overlayDragSchema, phase2Channels, phase2CommandSchema
+  overlayDragSchema, phase2Channels, phase2CommandSchema, recordingConsentTitle, recordingConsentBody
 } from '../shared/phase2'
 import type { Hotkeys, Phase2Command, Phase2Snapshot, RecordingBackend, RecordingEngine } from '../shared/phase2'
 import { SessionController } from './session-controller'
+import { RecordingConsentPrompt } from './recording-consent'
+import { aiProviderLabels, type AISelection } from '../shared/ai-provider'
 import { ShortcutBindings } from './hotkeys'
 import { createDemoBackend } from './demo-backend'
 import { createSpeechBackend } from './speech-backend'
 import type { MeetingStore } from './db/repository'
-import { saveConsent } from './consent-log'
+import { SettingsManager, preparedSetting, useSettingsManager } from './settings-manager'
+import { SwitchableBackend } from './switchable-backend'
+import { registerLiveSpeech } from './live-speech-settings'
+import { appearanceSchema } from '../shared/runtime-settings'
+import { z } from 'zod'
+import { readFileSync } from 'node:fs'
 import { installMeetings } from './meetings'
 import { installPhase5 } from './phase5/install'
 import { discoverMeetingAudio, launchMeetingBrowser } from './audio/meeting-targets'
@@ -42,7 +48,8 @@ export function installPhase2(
   tray: Tray,
   openLibrary: () => void,
   store?: MeetingStore,
-  backend: RecordingBackend = process.env.VINXA_BACKEND === 'demo' ? createDemoBackend() : new SpeechConnection(app.getPath('userData')).mode === 'online' ? createDeepgramBackend() : createSpeechBackend(library)
+  backend: RecordingBackend = process.env.VINXA_BACKEND === 'demo' ? createDemoBackend() : new SpeechConnection(app.getPath('userData')).mode === 'online' ? createDeepgramBackend() : createSpeechBackend(library),
+  offerOnReady = false
 ): () => Promise<void> {
   let overlay: BrowserWindow | undefined
   let setup: BrowserWindow | undefined
@@ -61,7 +68,6 @@ export function installPhase2(
   let hotkeys: Hotkeys = { ...defaultHotkeys }
   let hotkeyErrors: string[] = []
   let commandError: string | null = null
-  let settingsBusy = false
   let engine: RecordingEngine = { ready: backend.mode === 'demo', message: backend.mode === 'demo'
     ? 'Written sample transcript. No audio is captured.' : 'Loading local speech…' }
   let overlayWanted = false
@@ -75,9 +81,29 @@ export function installPhase2(
     : join(app.getAppPath(), 'resources', 'tray.ico'))
   const redIcon = statusIcon(239, 68, 68)
   const amberIcon = statusIcon(245, 158, 11)
-  const meetings = store ? installMeetings(library, backend, store, id => controller.forgetDeletedMeeting(id)) : undefined
-  const controller: SessionController = new SessionController(meetings?.backend ?? backend, record => saveConsent(userData, record))
+  let theme: 'light' | 'dark' | 'system' = 'light'
+  const preferencesFile = join(userData, 'appearance.json')
+  try { const value = z.object({ theme: appearanceSchema, opacity: z.number().min(.5).max(1) }).parse(JSON.parse(readFileSync(preferencesFile, 'utf8'))); theme = value.theme; opacity = value.opacity } catch { /* Defaults if unavailable. */ }
+  const settings = new SettingsManager(() => controller.snapshot().busy || ['awaiting-consent', 'recording', 'paused', 'stopping', 'processing'].includes(controller.getState()), publish)
+  useSettingsManager(settings)
+  const routing = new SwitchableBackend(backend)
+  const meetings = store ? installMeetings(library, routing, store, id => controller.forgetDeletedMeeting(id)) : undefined
+  const controller: SessionController = new SessionController(meetings?.backend ?? routing, async () => {})
+  const consentPrompt = new RecordingConsentPrompt(controller, async config => {
+    if (!setup || setup.isDestroyed()) return false
+    const sources = [config.microphoneEnabled && 'microphone', config.systemAudioEnabled &&
+      (config.captureMode === 'system' ? 'all system audio' : 'meeting audio')].filter(Boolean).join(' + ')
+    let notes = ''
+    try { notes = ' Notes: ' + aiProviderLabels[settings.read<AISelection>('ai').provider] + '.' } catch { /* Generic consent copy remains available. */ }
+    const result = await dialog.showMessageBox(setup, {
+      type: 'question', title: recordingConsentTitle, message: recordingConsentTitle,
+      detail: `Audio sources: ${sources}.${notes}${routing.mode === 'online' ? ' Speech: cloud (Deepgram).' : ''}\n\n${recordingConsentBody}`,
+      buttons: ['Cancel', 'Agree and Start Recording'], defaultId: 0, cancelId: 0, noLink: true
+    })
+    return result.response === 1
+  })
   const phase5 = store && meetings ? installPhase5({ store, controller, library,
+    storage:meetings.storage,
     openLibrary, requestStart: () => run({ type: 'start' }), changed: meetings.changed, exclusive: meetings.exclusive,
     runBackground: operation => meetings.runBackground(operation) }) : undefined
   const shortcuts = new ShortcutBindings(globalShortcut, (action) => {
@@ -87,6 +113,25 @@ export function installPhase2(
     run(commands[action])
   })
 
+  async function persistAppearance(): Promise<void> {
+    const temporary = preferencesFile + '.tmp'
+    await writeFile(temporary, JSON.stringify({ theme, opacity }), 'utf8'); await rename(temporary, preferencesFile)
+  }
+  settings.register('appearance', { schema: appearanceSchema, mode: 'immediate', owners: ['renderer windows'], read: () => theme,
+    prepare: (value, previous) => preparedSetting(() => { theme = value }, () => { theme = previous }), persist: persistAppearance })
+  settings.register('opacity', { schema: z.number().min(.5).max(1), mode: 'immediate', owners: ['overlay'], read: () => opacity,
+    prepare: (value, previous) => preparedSetting(() => { overlay?.setOpacity(value); opacity = value }, () => { overlay?.setOpacity(previous); opacity = previous }), persist: persistAppearance })
+  settings.register('hotkeys', { schema: hotkeysSchema, mode: 'immediate', owners: ['globalShortcut'], read: () => hotkeys,
+    prepare: value => {
+      if (phase5 && Object.values(value).some(v => v.toUpperCase() === 'CTRL+ALT+B')) throw new Error('Ctrl+Alt+B is reserved for bookmarks.')
+      const binding = shortcuts.prepare(value), previous = hotkeys
+      return preparedSetting(() => { binding.commit(); hotkeys = value; hotkeyErrors = [] }, () => { binding.rollback(); hotkeys = previous }, binding.release, binding.discard)
+    }, persist: async value => {
+      const temporary = settingsFile + '.tmp'
+      await writeFile(temporary, JSON.stringify(value, null, 2), 'utf8'); await rename(temporary, settingsFile)
+    } })
+  if (store) registerLiveSpeech(settings, library, routing, () => controller.refreshMode())
+
   function windows(): BrowserWindow[] {
     return [library, overlay, setup].filter((window): window is BrowserWindow => Boolean(window && !window.isDestroyed()))
   }
@@ -94,10 +139,10 @@ export function installPhase2(
   function snapshot(): Phase2Snapshot {
     const session = controller.snapshot()
     return {
-      ...session, error: session.error ?? commandError, busy: session.busy || settingsBusy,
+      ...session, error: session.error ?? commandError, busy: session.busy || settings.busy,
       revision, ready, hotkeys: { ...hotkeys }, activeHotkeys: shortcuts.active(),
       hotkeyErrors: [...hotkeyErrors], collapsed, opacity, engine, meetingAudio: meetingAudioStatus(),
-      microphone: vinxaMicrophone.snapshot(), microphoneDisclosure
+      microphone: vinxaMicrophone.snapshot(), microphoneDisclosure, runtimeSettings: settings.snapshot(theme)
     }
   }
 
@@ -248,46 +293,16 @@ export function installPhase2(
   }
 
   function showSetup(): void {
-    if (setup && !setup.isDestroyed()) { setup.show(); setup.focus(); return }
+    openLibrary()
+    if (setup && !setup.isDestroyed()) { if (setup.isMinimized()) setup.restore(); setup.show(); setup.focus(); return }
     setup = createWindow('setup', {
-      title: 'Vinxa — Setup and Consent', width: 580, height: 800,
-      minWidth: 500, minHeight: 600, alwaysOnTop: true
+      title: 'Vinxa — Setup and Consent', width: 660, height: Math.min(860, screen.getPrimaryDisplay().workAreaSize.height - 30),
+      minWidth: 500, minHeight: 440, alwaysOnTop: true, parent: library, modal: true, frame: false
     })
     setup.once('ready-to-show', () => {
       if (!disposed && controller.snapshot().state === 'awaiting-consent') { setup?.show(); setup?.focus() }
     })
     setup.on('closed', () => { setup = undefined; controller.cancel() })
-  }
-
-  async function saveHotkeys(value: Hotkeys): Promise<void> {
-    if (phase5 && Object.values(value).some(v => v.toUpperCase() === 'CTRL+ALT+B')) throw new Error('Ctrl+Alt+B is reserved for bookmarks. Choose another recording shortcut.')
-    if (settingsBusy) throw new Error('Hotkey settings are already being saved.')
-    settingsBusy = true
-    const previous = hotkeys
-    const hadPrevious = shortcuts.active().length > 0
-    const temporary = join(userData, `phase2-hotkeys-${randomUUID()}.tmp`)
-    try {
-      shortcuts.apply(value)
-      await mkdir(userData, { recursive: true })
-      await writeFile(temporary, JSON.stringify(value, null, 2), 'utf8')
-      await rename(temporary, settingsFile)
-      hotkeys = { ...value }
-      hotkeyErrors = []
-    } catch (error) {
-      await unlink(temporary).catch(() => undefined)
-      if (hadPrevious) {
-        try { shortcuts.apply(previous) } catch {
-          hotkeys = shortcuts.bindings() ?? previous
-          hotkeyErrors.push('Previous shortcuts could not all be restored. Use the tray menu.')
-        }
-      } else shortcuts.dispose()
-      const message = error instanceof Error ? error.message : 'Hotkeys could not be saved.'
-      hotkeyErrors = [...new Set([...hotkeyErrors, message])]
-      throw new Error(message)
-    } finally {
-      settingsBusy = false
-      publish()
-    }
   }
 
   async function execute(command: Phase2Command): Promise<void> {
@@ -299,14 +314,18 @@ export function installPhase2(
         case 'toggle-microphone-mute': await vinxaMicrophone.toggleMicMuted(); break
         case 'ack-mic-disclosure':
           store?.setSetting('aud01-disclosure-seen', 'true'); microphoneDisclosure = false; break
+        case 'appearance': await settings.change('appearance', command.value); break
+        case 'retry-setting': await settings.retry(command.key); break
         case 'start':
+          if (settings.busy) throw new Error('Settings are applying. Try again when they finish.')
           if (!engine.ready && !engine.captureWhilePreparing) throw new Error(engine.message)
           if (controller.requestStart()) showSetup()
           else if (['recording', 'paused'].includes(controller.snapshot().state)) showOverlay()
           break
         case 'confirm':
+          if (settings.busy) throw new Error('Settings are applying. Try again when they finish.')
           if (!engine.ready && !engine.captureWhilePreparing) throw new Error(engine.message)
-          await controller.confirm(command.config, command.consent)
+          await controller.confirm(command.config, command.consent, command.consentToken)
           if (disposed) return
           if (['recording', 'paused'].includes(controller.snapshot().state)) { setup?.close(); showOverlay() }
           break
@@ -325,16 +344,16 @@ export function installPhase2(
           showOverlay()
           overlaySize()
           break
-        case 'opacity': opacity = command.value; overlay?.setOpacity(opacity); break
+        case 'opacity': await settings.change('opacity', command.value); break
         case 'copy-lines':
           clipboard.writeText(controller.snapshot().segments.filter((segment) => segment.isFinal).slice(-10)
             .map((segment) => `${segment.source === 'mic' ? 'You' : 'Remote'}: ${segment.text}`).join('\n'))
           break
         case 'copy-announcement':
-          clipboard.writeText(backend.mode === 'demo' ? demoAnnouncement : backend.mode === 'online' ? onlineAnnouncement : announcement)
+          clipboard.writeText(routing.mode === 'demo' ? demoAnnouncement : routing.mode === 'online' ? onlineAnnouncement : announcement)
           controller.markAnnouncementCopied()
           break
-        case 'hotkeys': await saveHotkeys(command.value); break
+        case 'hotkeys': await settings.change('hotkeys', command.value); break
       }
     } catch (error) {
       commandError = error instanceof Error ? error.message : 'The operation could not be completed.'
@@ -369,11 +388,21 @@ export function installPhase2(
     }
   }
   ipcMain.on(phase2Channels.overlayDrag, onOverlayDrag)
-  ipcMain.handle(phase2Channels.command, (event, payload: unknown) => {
+  ipcMain.handle(phase2Channels.command, async (event, payload: unknown) => {
     trusted(event)
     const command = phase2CommandSchema.parse(payload)
-    if (['confirm', 'cancel', 'copy-announcement'].includes(command.type) && event.senderFrame !== setup?.webContents.mainFrame) {
+    if (['consent-ack', 'confirm', 'cancel', 'copy-announcement'].includes(command.type) && event.senderFrame !== setup?.webContents.mainFrame) {
       throw new Error('This action must come from the consent window.')
+    }
+    if (command.type === 'consent-ack') {
+      const parent = setup!, request = controller.snapshot().consentRequest
+      const grant = await consentPrompt.acknowledge(command.config, command.consent)
+      if (disposed || parent.isDestroyed() || event.senderFrame !== parent.webContents.mainFrame) {
+        if (controller.snapshot().consentRequest === request) controller.cancel()
+        return null
+      }
+      if (!grant && setup === parent && controller.snapshot().consentRequest === request) parent.close()
+      return grant
     }
     return execute(command)
   })
@@ -381,9 +410,10 @@ export function installPhase2(
     const state = controller.getState()
     if (state === 'recording' && lastSessionState === 'awaiting-consent') showOverlay()
     lastSessionState = state
+    if (['idle', 'completed', 'error', 'interrupted'].includes(state) && !controller.snapshot().busy) void settings.flush()
     publish()
   })
-  const unsubscribeEngine = backend.onEngine?.((value) => { engine = value; publish() })
+  const unsubscribeEngine = routing.onEngine?.((value) => { engine = value; publish() })
   const unsubscribeMeetingAudio = subscribeMeetingAudio(publish)
   let lastMicEpoch = vinxaMicrophone.snapshot().epoch
   const unsubscribeMicrophone = vinxaMicrophone.subscribe(() => {
@@ -426,6 +456,7 @@ export function installPhase2(
     }
     ready = true
     publish()
+    if (offerOnReady) run({ type: 'start' })
     if (store && !store.setting('first-run-complete') && !process.env.VINXA_SMOKE_USER_DATA) {
       void dialog.showMessageBox(library, { type: 'info', title: 'Welcome to Vinxa', message: 'Start a meeting from the dashboard or tray.',
         detail: 'Confirm participant consent before capture. Meeting-app mute does not mute Vinxa. Pause suspends capture; Stop saves it. Closing the overlay only hides it. Open Library or Tools from the sidebar. Ctrl+Alt+B bookmarks a moment while recording.', buttons: ['Got it'] })
@@ -448,7 +479,7 @@ export function installPhase2(
     if (bookmarkShortcut) globalShortcut.unregister('Ctrl+Alt+B')
     try { await controller.dispose() }
     finally {
-      backend.dispose?.()
+      routing.dispose()
       ipcMain.removeHandler(phase2Channels.command)
       ipcMain.removeHandler(phase2Channels.snapshot)
       ipcMain.removeListener(phase2Channels.overlayDrag, onOverlayDrag)

@@ -21,7 +21,9 @@ export class AIProviderConfiguration {
     private readonly promptKey: (signal: AbortSignal) => Promise<string | undefined>,
     private readonly openPage: (url: string) => Promise<unknown>,
     private readonly fetcher = (provider: AIProviderId) => networkGuard.aiFetcher(provider, true),
-    private readonly timeoutMs = () => 60_000) {}
+    private readonly timeoutMs = () => 60_000,
+    private readonly apply?: (selection: AISelection, persist: () => void) => Promise<void>,
+    private readonly remove?: (provider: CloudProviderId, persist: () => void) => Promise<void>) {}
   close(): void { this.controller.abort(); for (const provider of this.drafts.keys()) this.clearDraft(provider); this.verified.clear() }
   private clearDraft(provider: CloudProviderId): void { clearTimeout(this.drafts.get(provider)?.timer); this.drafts.delete(provider) }
   private draft(provider: CloudProviderId): string | undefined {
@@ -83,10 +85,13 @@ export class AIProviderConfiguration {
         return { view: this.settings.view(), draftKey: Boolean(this.draft(command.provider)), message: key ? 'Key entered securely. Test Connection, then Save Configuration within five minutes.' : 'Key entry cancelled.' }
       }
       if (command.type === 'remove-key') {
-        this.clearDraft(command.provider); this.verified.delete(command.provider); this.settings.removeKey(command.provider)
+        const persist = () => this.settings.removeKey(command.provider)
+        if (this.remove) await this.remove(command.provider, persist); else persist()
+        this.clearDraft(command.provider); this.verified.delete(command.provider)
         return { view: this.settings.view(), draftKey: false, message: 'The meeting-insights API key was removed. Reconnect before generating with this provider.' }
       }
       if (command.type === 'models') {
+        if (command.provider !== 'ollama' && !command.cloudConsent) throw new Error('Confirm cloud processing before contacting this provider.')
         const models = await this.models(command.provider, this.fetcher(command.provider))
         return { view: this.settings.view(), models, message: models.length ? (command.provider === 'ollama' ? 'Ollama is installed and running. Downloaded local models are listed.' : 'Available models loaded. Test your selection to confirm generation support.') : 'No models are available. For Ollama, run ollama pull <model-name>, then reload models.' }
       }
@@ -96,7 +101,13 @@ export class AIProviderConfiguration {
       if (command.type === 'save') {
         const checked = this.verified.get(selection.provider)
         if (!checked || checked.fingerprint !== fingerprint || Date.now() - checked.at >= lifetime) throw new Error('Test Connection for this provider, model and key before saving. Tests expire after five minutes.')
-        const view = this.settings.save(selection, selection.provider === 'ollama' ? undefined : this.draft(selection.provider))
+        const key = selection.provider === 'ollama' ? undefined : this.draft(selection.provider)
+        const persist = () => {
+          if (Date.now() - checked.at >= lifetime) throw new Error('Connection check expired. Test Connection and save again.')
+          this.settings.save(selection, key)
+        }
+        if (this.apply) await this.apply(selection, persist); else persist()
+        const view = this.settings.view()
         if (selection.provider !== 'ollama') this.clearDraft(selection.provider)
         this.verified.delete(selection.provider)
         return { view, tested: true, draftKey: false, message: 'Configuration saved. Future generation and explicit regeneration use this provider for Summary, Notes, Decisions and Actions. Saved meetings have not been regenerated.' }

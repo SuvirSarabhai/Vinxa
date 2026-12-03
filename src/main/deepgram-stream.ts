@@ -26,15 +26,18 @@ export class DeepgramStream {
   private socket?: WebSocket
   private keepAlive?: ReturnType<typeof setInterval>
   private closing = false
+  private aborted = false
   private sent = 0
-  private spans: { at: number; original: number; length: number }[] = []
+  private spans: { at: number; original: number; length: number; micEpoch?: number }[] = []
   private readonly generation = randomUUID()
-  private partials = new Map<string, TranscriptSegment>()
+  private partials = new Map<string, { segment: TranscriptSegment; micEpoch?: number }>()
   private finalized = new Set<string>()
   private closeResult?: { promise: Promise<void>; resolve(): void; reject(error: Error): void }
   private fault?: Error
+  private rejectOpening?: (error: Error) => void
   constructor(private readonly options: { source: AudioSourceName; meetingId: string; personalMic: boolean;
     url: string; key: string; transcript(segment: TranscriptSegment): void; failure(message: string): void;
+    permitsMicrophoneEpoch?: (epoch: number) => boolean;
     createSocket?: (url: string, protocols: string[]) => WebSocket }) {}
 
   async open(): Promise<void> {
@@ -42,13 +45,20 @@ export class DeepgramStream {
     this.socket = socket
     await new Promise<void>((resolve, reject) => {
       let opened = false
-      const timer = setTimeout(() => { this.abort(); reject(new Error('Deepgram connection timed out. Check internet access and your API key.')) }, 15000)
+      const timer = setTimeout(() => {
+        this.rejectOpening?.(new Error('Deepgram connection timed out. Check internet access and your API key.'))
+        this.abort()
+      }, 15000)
+      this.rejectOpening = error => { clearTimeout(timer); this.rejectOpening = undefined; reject(error) }
       socket.addEventListener('open', () => {
+        if (this.aborted) return
+        this.rejectOpening = undefined
         opened = true; clearTimeout(timer)
         this.keepAlive = setInterval(() => { if (socket.readyState === 1 && !this.closing) socket.send(JSON.stringify({ type: 'KeepAlive' })) }, 4000)
         resolve()
       })
       socket.addEventListener('message', event => {
+        if (this.aborted) return
         try {
           if (typeof event.data !== 'string' || event.data.length > 2_000_000) throw new Error('Invalid Deepgram response.')
           const value = JSON.parse(event.data)
@@ -58,18 +68,21 @@ export class DeepgramStream {
       })
       socket.addEventListener('error', () => {
         clearTimeout(timer)
+        if (this.aborted) return
         const error = new Error('Deepgram connection failed. Check internet, API key, and account credit.')
-        if (!opened) { this.abort(); reject(error) } else this.fail(error.message)
+        if (!opened) { this.rejectOpening?.(error); this.abort() } else this.fail(error.message)
       })
       socket.addEventListener('close', event => {
         clearTimeout(timer); this.clearTimer()
-        if (!opened) reject(new Error('Deepgram could not authenticate or connect. Check your API key and account credit.'))
+        if (this.aborted) return
+        if (!opened) this.rejectOpening?.(new Error('Deepgram could not authenticate or connect. Check your API key and account credit.'))
         if (this.closing && event.code === 1000 && !this.fault) this.closeResult?.resolve()
         else if (opened) this.fail('Deepgram disconnected before the stream finished. Saved audio remains available; captions may be incomplete.')
       })
     })
   }
   send(pcm: Uint8Array, metadata: AudioFrameMetadata): void {
+    if (this.gatedMicrophone && !this.options.permitsMicrophoneEpoch!(metadata.micEpoch ?? -1)) return
     if (this.fault) throw this.fault
     const socket = this.socket
     if (!socket || socket.readyState !== 1 || this.closing) throw new Error('Deepgram is not connected.')
@@ -79,8 +92,8 @@ export class DeepgramStream {
     if (this.sent + pcm.byteLength / 2 > 16000 * 3600) throw new Error('Cloud recording reached the one-hour session limit. Stop and start another meeting.')
     const length = pcm.byteLength / 2
     const last = this.spans.at(-1)
-    if (last && last.original + last.length === metadata.startSample) last.length += length
-    else this.spans.push({ at: this.sent, original: metadata.startSample, length })
+    if (last && last.original + last.length === metadata.startSample && last.micEpoch === metadata.micEpoch) last.length += length
+    else this.spans.push({ at: this.sent, original: metadata.startSample, length, micEpoch: metadata.micEpoch })
     this.sent += length
     socket.send(pcm.slice())
   }
@@ -88,6 +101,17 @@ export class DeepgramStream {
     const sample = Math.min(this.sent, Math.max(0, Math.round(seconds * 16000)))
     const span = [...this.spans].reverse().find(s => end ? s.at < sample : s.at <= sample) ?? this.spans[0]
     return span ? Math.round((span.original + Math.min(span.length, Math.max(0, sample - span.at))) / 16) : 0
+  }
+  private get gatedMicrophone(): boolean { return this.options.source === 'mic' && !!this.options.permitsMicrophoneEpoch }
+  /** Results refer to submitted cloud samples, so retain the mute epoch alongside each timeline span. */
+  private microphoneEpoch(start: number, end: number): number | undefined {
+    if (!this.gatedMicrophone) return undefined
+    const first = Math.max(0, Math.round(start * 16000)), last = Math.min(this.sent, Math.round(end * 16000))
+    if (last <= first) return undefined
+    const spans = this.spans.filter(span => span.at < last && span.at + span.length > first)
+    const epoch = spans[0]?.micEpoch
+    if (epoch === undefined || !this.options.permitsMicrophoneEpoch!(epoch) || spans.some(span => span.micEpoch !== epoch)) return undefined
+    return epoch
   }
   private receive(value: z.infer<typeof resultSchema>): void {
     if (!this.sent) return
@@ -98,28 +122,35 @@ export class DeepgramStream {
     // Replace this result's provisional speaker turns only; the other source
     // and other pending result windows must remain visible.
     for (const [id, partial] of this.partials) {
-      if (!id.startsWith(base + '-partial-')) continue
-      this.options.transcript({ ...partial, text: '', isFinal: true })
+      const stale = this.gatedMicrophone && !this.options.permitsMicrophoneEpoch!(partial.micEpoch ?? -1)
+      if (!stale && !id.startsWith(base + '-partial-')) continue
+      this.options.transcript({ ...partial.segment, text: '', isFinal: true })
       this.partials.delete(id)
     }
-    const groups: { speaker: string; text: string[]; start: number; end: number }[] = []
+    const groups: { speaker: string; text: string[]; start: number; end: number; micEpoch?: number }[] = []
     for (const word of alternative.words) {
+      const micEpoch = this.microphoneEpoch(word.start, word.end)
+      if (this.gatedMicrophone && micEpoch === undefined) continue
       const speaker = this.options.personalMic ? 'you' : word.speaker === undefined ? 'unknown'
         : `dg-${this.options.source}-${this.generation}-${word.speaker}`
       const text = word.punctuated_word ?? word.word
       const last = groups.at(-1)
-      if (last?.speaker === speaker) { last.text.push(text); last.end = word.end }
-      else groups.push({ speaker, text: [text], start: word.start, end: word.end })
+      if (last?.speaker === speaker && last.micEpoch === micEpoch) { last.text.push(text); last.end = word.end }
+      else groups.push({ speaker, text: [text], start: word.start, end: word.end, micEpoch })
     }
-    if (!groups.length && alternative.transcript.trim()) groups.push({ speaker: this.options.personalMic ? 'you' : 'unknown',
-      text: [alternative.transcript], start: value.start, end: value.start + value.duration })
+    // Never reconstruct suppressed words from the provider's unfiltered full transcript.
+    if (!alternative.words.length && alternative.transcript.trim()) {
+      const micEpoch = this.microphoneEpoch(value.start, value.start + value.duration)
+      if (!this.gatedMicrophone || micEpoch !== undefined) groups.push({ speaker: this.options.personalMic ? 'you' : 'unknown',
+        text: [alternative.transcript], start: value.start, end: value.start + value.duration, micEpoch })
+    }
     groups.forEach((group, index) => {
       const segment: TranscriptSegment = { id: base + (value.is_final ? '-final-' : '-partial-') + index,
         meetingId: this.options.meetingId, source: this.options.source, speakerId: group.speaker,
         text: group.text.join(' '), startMs: this.at(group.start), endMs: this.at(group.end, true), isFinal: value.is_final }
       if (!value.is_final) {
         if (this.partials.size >= 128) throw new Error('Too many pending cloud speaker turns.')
-        this.partials.set(segment.id, segment)
+        this.partials.set(segment.id, { segment, micEpoch: group.micEpoch })
       }
       this.options.transcript(segment)
     })
@@ -144,5 +175,9 @@ export class DeepgramStream {
     this.options.failure(message)
   }
   private clearTimer() { if (this.keepAlive) clearInterval(this.keepAlive); this.keepAlive = undefined }
-  abort(): void { this.clearTimer(); this.closing = true; if (this.socket && this.socket.readyState < 2) this.socket.close() }
+  abort(): void {
+    this.aborted = true; this.clearTimer(); this.closing = true; this.partials.clear()
+    this.rejectOpening?.(new Error('Deepgram connection was cancelled.'))
+    if (this.socket && this.socket.readyState < 2) this.socket.close()
+  }
 }

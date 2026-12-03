@@ -27,6 +27,19 @@ vi.mock('./sidecar-manager', () => ({
 beforeEach(() => { vi.resetModules(); fake.managers.length = 0; fake.failRuntime = false; fake.twoStage = false; fake.handlers.clear() })
 afterEach(() => vi.unstubAllEnvs())
 
+it('ignores a retired service status after a live settings swap', async () => {
+  const service = await import('./speech-service')
+  const window = { isDestroyed: () => false, webContents: { send: vi.fn(), mainFrame: {} } } as any
+  await service.initializeAppSpeech(window)
+  const next = new service.SpeechService({command:'test',args:[]}, window)
+  service.swapAppSpeech(next)
+  window.webContents.send.mockClear()
+  fake.managers[0].options.onStatus({type:'status',sessionId:randomUUID(),generation:0,status:'stopped'})
+  expect(window.webContents.send).not.toHaveBeenCalled()
+  fake.managers[1].options.onStatus({type:'status',sessionId:randomUUID(),generation:0,status:'ready'})
+  expect(window.webContents.send).toHaveBeenCalledOnce()
+})
+
 it('does not let the legacy notes model override resolved speech preferences', async () => {
   vi.stubEnv('VINXA_SPEECH_MODEL', 'base')
   vi.stubEnv('VINXA_SPEECH_LANGUAGE', 'hinglish')
@@ -49,6 +62,17 @@ it('uses multilingual base and beam one in two-stage mode despite a saved or env
   expect(fake.managers[0].options.runtime.env.VINXA_POST_RECORDING_REFINEMENT).toBe('1')
   expect(fake.managers[0].options.runtime.env.VINXA_LIVE_TEXT_ONLY).toBe('1')
   expect(fake.managers[0].options.finalizationMs).toBe(60000)
+})
+
+it('warms large-v3 for Hinglish with enough time for its first CPU load', async () => {
+  vi.stubEnv('VINXA_SPEECH_MODEL', 'large-v3')
+  vi.stubEnv('VINXA_SPEECH_LANGUAGE', 'hinglish')
+  const service = await import('./speech-service')
+  await service.initializeAppSpeech({ isDestroyed: () => false, webContents: { send: vi.fn(), mainFrame: {} } } as any, 'large-v3')
+  expect(service.getAppSpeech()?.configuration).toMatchObject({ model: 'large-v3', language: 'hinglish', twoStage: false })
+  expect(fake.managers[0].prewarm).toHaveBeenCalledWith('large-v3', 'en-hi')
+  expect(fake.managers[0].options.readyMs).toBe(180000)
+  expect(fake.managers[0].options.runtime.env.VINXA_SPEECH_MODEL_PATH).toBe('D:/models/large-v3')
 })
 
 it('shows the active startup settings independently of later environment changes', async () => {

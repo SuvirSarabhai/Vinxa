@@ -20,9 +20,15 @@ import { markInterrupted,recoverMeeting } from './recovery'
 import { installedSpeechModel } from './sidecar-manager'
 import { settingsUpdateSchema } from '../shared/meetings'
 import { DiskSpace } from './disk-space'
+import { RecordingStorage } from './recording-storage'
+import { MeetingEnhancement } from './meeting-enhancement'
+import { runEnhancementWorker } from './enhancement-worker'
+import { enhancementState, enhancementLanguage, selectTranscript } from './db/transcript-versions'
 import { AIProcessingOrchestrator } from './insights/ai-orchestrator'
 import { AIProviderConfiguration } from './insights/ai-configuration'
 import { enterAPIKey } from './insights/key-dialog'
+import { aiSelectionSchema, aiProviderSchema } from '../shared/ai-provider'
+import { getSettingsManager, preparedSetting } from './settings-manager'
 import { aiProviderChannel, aiConfigurationCommandSchema } from '../shared/ai-provider'
 import { withRecordingPriority } from './insights/recording-priority'
 import { editIntelligence, reviewIntelligence, undoIntelligence } from './db/intelligence'
@@ -37,7 +43,17 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
   const settings = new NotesSettingsStore(store, safeStorage)
   networkGuard.configure(()=>{const value=settings.get();return value.provider==='openai'&&value.cloudEnabled},store)
   networkGuard.configureAI(() => settings.ai.selection())
-  const aiConfiguration = new AIProviderConfiguration(settings.ai, enterAPIKey, url => shell.openExternal(url), undefined, () => settings.get().timeoutSeconds * 1000)
+  const manager = getSettingsManager()
+  manager?.register('notes', { schema: settingsUpdateSchema, mode: 'next-boundary', boundary: 'request', owners: ['NotesQueue', 'MeetingNotesService'],
+    read: () => { const { apiKeyConfigured: _configured, ...value } = settings.get(); return value },
+    prepare: () => preparedSetting(() => {}), persist: value => { settings.save(value) } })
+  manager?.register('ai', { schema: aiSelectionSchema, mode: 'next-boundary', boundary: 'request', owners: ['AIProcessingOrchestrator', 'safeStorage', 'NetworkGuard'],
+    read: () => settings.ai.selection(), prepare: () => preparedSetting(() => {}), persist: () => { throw new Error('Test Connection and save the configuration again.') } })
+  manager?.register('ai-key-removal', { schema: aiProviderSchema.exclude(['ollama']), mode: 'next-boundary', boundary: 'request', owners: ['safeStorage', 'AIProcessingOrchestrator'],
+    read: () => 'groq' as const, prepare: () => preparedSetting(() => {}), persist: () => { throw new Error('Retry key removal in AI Provider settings.') } })
+  const aiConfiguration = new AIProviderConfiguration(settings.ai, enterAPIKey, url => shell.openExternal(url), undefined, () => settings.get().timeoutSeconds * 1000,
+    manager ? (selection, persist) => manager.change('ai', selection, { force: true, persist }) : undefined,
+    manager ? (provider, persist) => manager.change('ai-key-removal', provider, { force: true, persist }) : undefined)
   let queued: ReturnType<typeof setImmediate> | undefined
   let disposed = false
   const diarizationLifetime = new AbortController()
@@ -52,14 +68,18 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
   refinement.recover()
   const sourceRoot = process.env.VINXA_SIDECAR_SOURCE || app.getAppPath()
   const notes = new MeetingNotesService(store, settings, changed, undefined, { ensure: async (id, signal) => {
+    if(store.db.prepare("SELECT 1 FROM transcript_selection s JOIN transcript_versions v ON v.id=s.versionId WHERE s.meetingId=? AND v.kind='enhanced'").get(id))return
     await refinement.ensure(id, signal)
     await finishSpeakers(store, id, sourceRoot, signal, changed)
   } })
-  const disk=new DiskSpace(store.userData,changed)
+  const enhancement=new MeetingEnhancement(store,runEnhancementWorker,operation=>notes.runBackground(operation),changed)
+  enhancement.recover()
+  const storage=new RecordingStorage(store,changed)
+  const disk=new DiskSpace(()=>storage.root,changed)
   const operations=new Set<string>()
   const pendingOperations=new Set<Promise<unknown>>()
   const diarization=withDiarization(recording,store,changed,sourceRoot,undefined,()=>recording.mode === 'online' || (getAppSpeech()?.configuration.twoStage ?? false))
-  const persisted=withMeetingPersistence(diarization.backend, store, notes, changed, undefined, id => {
+  const persisted=withMeetingPersistence(diarization.backend, store, notes, changed, storage.spool.bind(storage), id => {
     const speech = getAppSpeech()
     if (recording.mode !== 'online' && speech?.configuration.twoStage) {
       refinement.register(id, {
@@ -113,7 +133,7 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
     }).catch(()=>({available:false,message:'AI provider configuration is unavailable. Reconnect in AI Provider settings.'}))
     return {localOnly:!cloud && recording.mode !== 'online',provider:value.provider,...networkGuard.status(),
       pendingNotes:(store.db.prepare("SELECT COUNT(*) AS count FROM meetings WHERE notesStatus IN ('pending','processing') AND id NOT IN (SELECT meetingId FROM deletion_jobs)").get() as {count:number}).count,
-      providerMessage:availability.message??(availability.available?'Notes provider is ready.':'Notes provider is unavailable.'),storageWarning:disk.warning,storageLocation:disk.location}
+      providerMessage:availability.message??(availability.available?'Notes provider is ready.':'Notes provider is unavailable.'),storageWarning:storage.warning || disk.warning,storageLocation:disk.location}
   })
   handle(ipcChannels.meetingsSearch, input => searchMeetings(store, searchQuerySchema.parse(input)))
   handle(ipcChannels.meetingsExport, input => {
@@ -129,6 +149,7 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
         message:'Delete '+store.meeting(id).title+'?',detail:'This removes the saved transcript, summary, decisions, actions, speaker names, the consent receipt, search entries, microphone and system WAV files, metadata and derived files in this meeting’s managed folder. Exported copies outside that folder and transcript text previously sent to a cloud notes provider remain. This cannot be undone. File overwriting cannot guarantee secure erasure on SSDs or synced storage.',
         buttons:['Cancel','Permanently delete'],defaultId:0,cancelId:0,noLink:true})
       if(response.response!==1)return {cancelled:true}
+      await enhancement.cancel(id)
       await deleteMeeting(store,id);onDeleted(id);changed();return {cancelled:false}
     })
   })
@@ -164,15 +185,42 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
     return store.get(command.id)
   })
   handle(ipcChannels.settingsGet, () => settings.get())
-  handle(ipcChannels.settingsSet, input => {
+  handle(ipcChannels.settingsSet, async input => {
     const update = settingsUpdateSchema.parse(input)
     if (update.speechModel !== 'default' && !installedSpeechModel(process.resourcesPath, update.speechModel)) {
       throw new Error('This speech model is missing from the local cache. Install it or select the startup default.')
     }
-    const value = settings.save(update)
+    if (manager) await manager.change('notes', update); else settings.save(update)
+    const value = settings.get()
     queue.retry()
     changed()
     return value
+  })
+  handle(ipcChannels.enhancementCommand,async input=>{
+    const command=meetingCommandSchema.parse(input)
+    if(command.type!=='enhancement')throw new Error('Invalid enhancement command.')
+    if(deletionPending(store,command.id)||operations.size)throw new Error('Finish the current meeting operation first.')
+    if(command.action==='cancel'){await enhancement.cancel(command.id);return store.get(command.id)}
+    if(command.action==='select'){
+      if(!command.versionId)throw new Error('Choose a transcript version.')
+      if(notes.isRunning(command.id))throw new Error('Wait for generation to finish before selecting another transcript.')
+      selectTranscript(store,command.id,command.versionId);changed();return store.get(command.id)
+    }
+    const state=enhancementState(store,command.id);if(!state.canStart)throw new Error(state.reason)
+    const meeting=store.meeting(command.id),language=enhancementLanguage(store,command.id)
+    const estimate=Math.max(1,Math.ceil(meeting.duration/60000*2*(Number(Boolean(meeting.microphoneAudioPath))+Number(Boolean(meeting.systemAudioPath)))))
+    const choice=await dialog.showMessageBox(window,{type:'question',title:'Enhance Transcript',message:language?'Enhance this saved transcript?':'Which language was spoken in this meeting?',
+      detail:'The original transcript and current insights will be kept. English uses Whisper small.en; multilingual and Hindi-English use Whisper small. Audio stays local. Estimated time: about '+estimate+' minutes (CPU estimate; not benchmarked on this computer).',
+      buttons:language?['Cancel','Enhance Transcript']:['Cancel','English only','Multilingual / Hindi-English'],defaultId:0,cancelId:0,noLink:true})
+    if(choice.response===0)return store.get(command.id)
+    const model=language==='en'||(!language&&choice.response===1)?'small.en':'small'
+    enhancement.start(command.id,model,async()=>{
+      if(disposed)return
+      const answer=await dialog.showMessageBox(window,{type:'warning',title:'Enhanced transcript ready',message:'Would you like to regenerate Summary, Notes, Decisions and Actions using the enhanced transcript?',
+        detail:'This replaces current generated text, including manual edits. Previous content stays until generation succeeds. The global AI provider will be used.',buttons:['Keep current insights','Regenerate all'],defaultId:0,cancelId:0,noLink:true})
+      if(answer.response===1&&!disposed)void notes.generate(command.id,{section:'all',replaceEdits:true}).catch(()=>{})
+    })
+    return store.get(command.id)
   })
   const commands = { diarization: ipcChannels.diarizationCommand, rename: ipcChannels.meetingsRename, speaker: ipcChannels.speakerRename,
     action: ipcChannels.actionUpdate, notes: ipcChannels.notesGenerate,
@@ -181,7 +229,7 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
     handle(channel, async input => {
       const command = meetingCommandSchema.parse(input)
       if (command.type !== kind) throw new Error('Meeting command does not match its channel.')
-      if (command.type === 'refinement') throw new Error('Refinement has a separate command handler.')
+      if (command.type === 'refinement'||command.type==='enhancement') throw new Error('Transcript jobs have a separate command handler.')
       if(operations.size||deletionPending(store,command.id))throw new Error('Another operation or deletion is pending for this meeting.')
       if (command.type === 'notes' && (priority.reserved || store.db.prepare("SELECT 1 FROM meetings WHERE recordingStatus IN ('recording','paused','stopping')").get())) {
         throw new Error('Stop the active recording before generating notes so the model does not slow live transcription.')
@@ -193,7 +241,10 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
         diarization.refresh(command.id)
       }
       else if (command.type === 'rename') store.rename(command.id, command.title)
-      else if (command.type === 'speaker') store.renameSpeaker(command.id, command.source, command.name)
+      else if (command.type === 'speaker') {
+        if (command.speakerId) store.renameParticipant(command.id, command.speakerId, command.name)
+        else store.renameSpeaker(command.id, command.source, command.name)
+      }
       else if (command.type === 'action') store.actionStatus(command.id, command.actionId, command.status)
       else if (command.type === 'edit') editIntelligence(store, command.id, command.patch)
       else if (command.type === 'review') reviewIntelligence(store, command.id, command.reviewed)
@@ -214,6 +265,7 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
     })
   }
   return {
+    storage,
     backend,
     changed,
     exclusive,

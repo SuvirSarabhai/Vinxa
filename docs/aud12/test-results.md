@@ -2,6 +2,22 @@
 
 Validation host: Windows `10.0.26300.0`, x64. Results below distinguish synthetic checks from real meetings. Real meeting audio/transcripts were not recorded for this validation.
 
+## December 3 correction: repeated backwards-clock fallback
+
+The earlier isolation tests exercised native output without the production PCM bridge. A live reproduction through `MeetingPcmBridge` exposed a gap in that coverage: consecutive 480-frame process-loopback packets both had device position `0`, while their valid QPC timestamps advanced by 10 ms. The bridge rejected the second packet with `Meeting audio clock moved backwards`, causing the supervisor to exhaust its retries and activate all-system fallback.
+
+The helper now counts actual drained frames before queue drops instead of publishing the virtual client's non-advancing device position. QPC remains the measured acquisition time. The bridge compares packet-start timestamps so small timing jitter does not look like backwards acquisition, and it reanchors on driver discontinuities even when its frame counter remains contiguous.
+
+Validation after the fix:
+
+- Native helper compilation, TypeScript typecheck and production app build passed.
+- Full TypeScript suite: **468 passed, four existing skips**. New regressions cover timestamp jitter and driver-discontinuity reanchoring; existing backwards/corrupt timestamp checks still pass.
+- `node scripts/test-meeting-audio.cjs` now exercises native decoding **and the production resampler**. Passed with 4.92 seconds of native audio, 50 monotonic 16 kHz frames, and unrelated/selected tone ratio **−81.07 dB**. Report: `tmp/aud12-spike/result.json`.
+- `node scripts/test-meeting-supervisor.cjs` uses the real Electron `MeetingProcessCapture`, helper creation-time validation, native process loopback, resampling and stop cleanup. Passed with 50 monotonic frames, status progressing from waiting to capturing, **zero failures and zero fallbacks**, and unrelated/selected tone ratio **−87.43 dB**. Report: `tmp/aud12-supervisor/result.json`.
+- Both live tests selected a synthetic playback process; no microphone, real meeting audio, transcript or cloud service was used. Tests ran after the user's recording was stopped.
+
+The following sections retain the earlier implementation's historical validation and live-call limitations. This correction is built for development at `build/meeting-audio/vinxa-meeting-audio.exe`; existing packaged installers must be rebuilt to include it.
+
 ## Existing behavior and automated tests
 
 - TypeScript typecheck passed.

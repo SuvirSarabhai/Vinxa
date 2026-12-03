@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { DeepgramStream, deepgramUrl } from './deepgram-stream'
 import type { AudioFrameMetadata, TranscriptSegment } from '../shared/contracts'
+import { VinxaMicrophone } from './audio/microphone-state'
 
 class Socket extends EventTarget {
   readyState = 0
@@ -13,10 +14,10 @@ class Socket extends EventTarget {
   closed(code = 1000) { this.readyState = 3; this.dispatchEvent(Object.assign(new Event('close'), { code })) }
 }
 afterEach(() => vi.useRealTimers())
-function fixture() {
+function fixture(overrides: Partial<ConstructorParameters<typeof DeepgramStream>[0]> = {}) {
   const socket = new Socket(), transcript: TranscriptSegment[] = [], failure = vi.fn(), createSocket = vi.fn((_url: string, _protocols: string[]) => socket as unknown as WebSocket)
   const stream = new DeepgramStream({ source: 'system', meetingId: 'meeting', personalMic: false,
-    url: deepgramUrl('hinglish', 'Navya'), key: 'private-key', createSocket, failure, transcript: value => transcript.push(value) })
+    url: deepgramUrl('hinglish', 'Navya'), key: 'private-key', createSocket, failure, transcript: value => transcript.push(value), ...overrides })
   return { stream, socket, transcript, failure, createSocket }
 }
 const frame = (startSample: number): AudioFrameMetadata => ({ sequence: 0, startSample, sampleCount: 1600,
@@ -82,4 +83,100 @@ it('sends keepalive during silence and bounds startup when the server never open
   const work = stalled.stream.open()
   const rejected = expect(work).rejects.toThrow('timed out')
   await vi.advanceTimersByTimeAsync(15000); await rejected
+})
+
+async function microphone() {
+  const policy = new VinxaMicrophone()
+  policy.recording(true); policy.available(true)
+  await policy.synchronize()
+  const target = fixture({ source: 'mic', personalMic: true, permitsMicrophoneEpoch: epoch => policy.permitsEpoch(epoch) })
+  const opening = target.stream.open(); target.socket.opened(); await opening
+  const send = (sample: number, epoch = policy.snapshot().epoch): void => target.stream.send(new Uint8Array(3200), { ...frame(sample), micEpoch: epoch })
+  return { ...target, policy, send }
+}
+function words(start: number, final: boolean, items: { word: string; start: number; end: number }[]) {
+  return { type: 'Results', start, duration: Math.max(0, ...items.map(item => item.end - start)), is_final: final,
+    channel: { alternatives: [{ transcript: items.map(item => item.word).join(' '), words: items }] } }
+}
+it('drops muted or stale microphone uploads and delayed captions while retaining committed text and Remote', async () => {
+  const local = await microphone(), remote = fixture()
+  const opening = remote.stream.open(); remote.socket.opened(); await opening
+  try {
+    local.send(0); local.send(1600)
+    local.socket.message(result(true))
+    const committed = local.transcript.find(segment => segment.isFinal && segment.text)!
+    local.send(3200); local.send(4800)
+    const oldPreview = [{ word: 'Private', start: .2, end: .3 }, { word: 'preview', start: .3, end: .4 }]
+    local.socket.message(words(.2, false, oldPreview))
+    const previousEpoch = local.policy.snapshot().epoch, uploaded = local.socket.sent.length
+    await local.policy.setMicMuted(true)
+    local.send(6400, previousEpoch); local.send(6400)
+    local.stream.send(new Uint8Array(3200), frame(6400)) // no epoch is also rejected
+    expect(local.socket.sent).toHaveLength(uploaded)
+    local.socket.message(words(.2, true, oldPreview))
+    expect(local.transcript.filter(segment => segment.isFinal && segment.text)).toEqual([committed])
+    expect(local.transcript.some(segment => segment.isFinal && !segment.text)).toBe(true)
+    remote.stream.send(new Uint8Array(3200), frame(0)); remote.stream.send(new Uint8Array(3200), frame(1600))
+    remote.socket.message(result(true))
+    expect(remote.transcript.filter(segment => segment.isFinal && segment.text).map(segment => segment.text)).toEqual(['Hello', 'Navya'])
+    await local.policy.setMicMuted(false)
+    local.send(16000, previousEpoch)
+    expect(local.socket.sent).toHaveLength(uploaded)
+    local.send(16000); local.send(17600)
+    local.socket.message(words(.4, true, [{ word: 'After', start: .4, end: .5 }, { word: 'unmute', start: .5, end: .6 }]))
+    expect(local.transcript.filter(segment => segment.isFinal && segment.text)).toMatchObject([
+      committed, { text: 'After unmute', startMs: 1000, endMs: 1200 }
+    ])
+    expect(local.failure).not.toHaveBeenCalled(); expect(remote.failure).not.toHaveBeenCalled()
+  } finally { local.stream.abort(); remote.stream.abort() }
+})
+it('filters mixed-epoch provider words and does not resurrect them from the unfiltered transcript', async () => {
+  const target = await microphone()
+  try {
+    target.send(0); target.send(1600)
+    await target.policy.setMicMuted(true); await target.policy.setMicMuted(false)
+    target.send(80000); target.send(81600)
+    target.socket.message(words(0, true, [
+      { word: 'Old', start: 0, end: .1 }, { word: 'boundary', start: .15, end: .25 },
+      { word: 'New', start: .2, end: .3 }, { word: 'speech', start: .3, end: .4 }
+    ]))
+    expect(target.transcript).toMatchObject([{ text: 'New speech', startMs: 5000, endMs: 5200, isFinal: true }])
+    expect(target.transcript).toHaveLength(1)
+  } finally { target.stream.abort() }
+})
+it('suppresses transcript-only results from an expired microphone epoch', async () => {
+  const target = await microphone()
+  try {
+    target.send(0); target.send(1600)
+    await target.policy.setMicMuted(true); await target.policy.setMicMuted(false)
+    target.socket.message({ type: 'Results', start: 0, duration: .2, is_final: true,
+      channel: { alternatives: [{ transcript: 'Old microphone result', words: [] }] } })
+    expect(target.transcript).toEqual([])
+  } finally { target.stream.abort() }
+})
+it('drains permitted final microphone words after device capture stops', async () => {
+  const target = await microphone()
+  target.send(16000); target.send(17600)
+  target.policy.available(false, false); target.policy.recording(false)
+  const closing = target.stream.close()
+  target.socket.message(result(true)); target.socket.closed(); await closing
+  expect(target.transcript).toMatchObject([{ text: 'Hello Navya', isFinal: true, startMs: 1000, endMs: 1200 }])
+  expect(target.failure).not.toHaveBeenCalled()
+})
+it('ignores late results, errors and abnormal close notifications after an intentional abort', async () => {
+  const target = fixture()
+  const opening = target.stream.open(); target.socket.opened(); await opening
+  target.stream.send(new Uint8Array(3200), frame(0))
+  target.stream.abort()
+  target.socket.message(result(true)); target.socket.message({ type: 'Error' }); target.socket.closed(1006)
+  expect(target.transcript).toEqual([]); expect(target.failure).not.toHaveBeenCalled()
+})
+it('settles an aborted startup and ignores a late socket open without leaking timers', async () => {
+  vi.useFakeTimers()
+  const target = fixture(), opening = target.stream.open()
+  const rejected = expect(opening).rejects.toThrow('cancelled')
+  target.stream.abort(); target.socket.closed(); await rejected
+  target.socket.opened(); await vi.advanceTimersByTimeAsync(16000)
+  expect(target.failure).not.toHaveBeenCalled()
+  expect(vi.getTimerCount()).toBe(0)
 })

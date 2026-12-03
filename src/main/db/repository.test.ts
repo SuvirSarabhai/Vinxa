@@ -41,7 +41,7 @@ describe('SQLite meeting repository (real SQLite)', () => {
     expect(upgraded.get(id).intelligence).toBeDefined()
     expect(upgraded.db.prepare("SELECT name FROM sqlite_master WHERE name='notes_sections'").get()).toBeDefined()
     expect(upgraded.db.prepare("SELECT name FROM sqlite_master WHERE name='voice_speakers'").get()).toBeDefined()
-    expect(upgraded.db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get()).toEqual({ version: 9 })
+    expect(upgraded.db.prepare('SELECT MAX(version) AS version FROM schema_migrations').get()).toEqual({ version: migrations.at(-1)!.version })
   })
   it('upgrades existing version-one records and rolls back a failed migration', () => {
     const folder = mkdtempSync(join(tmpdir(), 'vinxa-migration-')); folders.push(folder)

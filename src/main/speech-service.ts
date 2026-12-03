@@ -30,12 +30,12 @@ export class SpeechService {
     intervalSeconds: string; windowSeconds: string; encoderContextSeconds: string; vadThreshold: string; vadRelease: string }
 
   constructor(runtime: SidecarRuntime, window: SpeechWindow,
-    private readonly model = 'base.en', private readonly language: string | null = 'en', private readonly twoStage = false) {
+    private readonly model = 'base.en', private readonly language: string | null = 'en', private readonly twoStage = false, private publishStatus = true) {
     this.target = window
     const environment = { ...process.env, ...runtime.env }
     this.startupTuning = effectiveSpeechTuning(environment, twoStage)
     const send = (channel: string, payload: unknown): void => {
-      if (!this.target.isDestroyed()) this.target.webContents.send(channel, payload)
+      if (this.publishStatus && !this.target.isDestroyed()) this.target.webContents.send(channel, payload)
     }
     const speechRuntime: SidecarRuntime = { ...runtime, env: { ...runtime.env,
       VINXA_POST_RECORDING_REFINEMENT: twoStage ? '1' : '0',
@@ -59,7 +59,8 @@ export class SpeechService {
         }
       },
       onStatus: (status) => {
-        cachedStatus = this.latestStatus = status
+        this.latestStatus = status
+        if (this.publishStatus) cachedStatus = status
         send(ipcChannels.engineStatus, status)
         this.emit(status)
       },
@@ -68,6 +69,12 @@ export class SpeechService {
   }
 
   get selectedModel(): string { return this.model }
+  activate(): void { this.publishStatus = true; cachedStatus = this.latestStatus }
+  deactivate(): void { this.publishStatus = false }
+  async restore(): Promise<void> {
+    this.shuttingDown = false
+    if (!this.manager.ready) { this.initialization = undefined; this.initializationFailed = false; await this.initialize() }
+  }
   get backgroundWorkAllowed(): boolean { return this.manager.ready || this.initializationFailed }
   get selectedLanguage(): string | null { return this.language }
   get configuration() {
@@ -135,8 +142,15 @@ export class SpeechService {
 
 let appSpeech: SpeechService | undefined
 export function getAppSpeech(): SpeechService | undefined { return appSpeech }
+export function swapAppSpeech(value: SpeechService | undefined): void {
+  if (appSpeech !== value) appSpeech?.deactivate()
+  appSpeech = value
+  value?.activate()
+  setWarmBridgeFactory(value ? (owner, target) => value.createBridge(owner, target) : undefined)
+}
 
 export async function initializeAppSpeech(window: BrowserWindow, preference = 'default'): Promise<void> {
+  let initializing: SpeechService | undefined
   try {
     if (!statusHandlerRegistered) {
       ipcMain.handle(ipcChannels.engineStatusGet, (event) => {
@@ -145,7 +159,7 @@ export async function initializeAppSpeech(window: BrowserWindow, preference = 'd
       })
       statusHandlerRegistered = true
     }
-    if (appSpeech) { await appSpeech.initialize(); return }
+    if (appSpeech) { initializing = appSpeech; await initializing.initialize(); return }
     const sourceRoot = process.env.VINXA_SIDECAR_SOURCE ?? app.getAppPath()
     const twoStage = speechTuning(app.getPath('userData')).twoStage
     // applySpeechTuning has already resolved UI settings into absent environment
@@ -161,9 +175,11 @@ export async function initializeAppSpeech(window: BrowserWindow, preference = 'd
     }
     appSpeech = new SpeechService(runtime, window, model,
       resolveSpeechLanguage(model, process.env.VINXA_SPEECH_LANGUAGE ?? 'en'), twoStage)
+    initializing = appSpeech
     setWarmBridgeFactory((owner, target) => appSpeech!.createBridge(owner, target))
     await appSpeech.initialize()
   } catch {
+    if (initializing && appSpeech !== initializing) return
     if (!window.isDestroyed()) {
       const sessionId = randomUUID()
       cachedStatus = { type: 'status', sessionId, generation: 0, status: 'error' }

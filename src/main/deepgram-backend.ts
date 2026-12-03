@@ -6,6 +6,7 @@ import { SpeechConnection } from './speech-connection'
 import { speechTuning } from './phase5/speech'
 import { DeepgramStream, deepgramUrl } from './deepgram-stream'
 import { networkGuard } from './network-guard'
+import { vinxaMicrophone } from './audio/microphone-state'
 
 export function createDeepgramBackend(): RecordingBackend {
   const settings = new SpeechConnection(app.getPath('userData'))
@@ -27,6 +28,7 @@ export function createDeepgramBackend(): RecordingBackend {
         networkGuard.authorizeDeepgram(settings.mode === 'online')
         const stream = new DeepgramStream({ source, meetingId: id, key,
           personalMic: source === 'mic' && config!.microphoneMode !== 'shared',
+          ...(source === 'mic' ? { permitsMicrophoneEpoch: (epoch: number) => vinxaMicrophone.permitsEpoch(epoch) } : {}),
           url: deepgramUrl(tuning.language, tuning.hotwords), transcript: segment => events?.transcript(segment), failure })
         streams.set(source, stream)
         await stream.open()

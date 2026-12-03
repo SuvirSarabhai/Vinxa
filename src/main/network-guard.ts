@@ -11,7 +11,7 @@ export class NetworkGuard {
  private policy=()=>false
  private aiPolicy:()=>{provider:AIProviderId;cloudConsent:boolean}=()=>({provider:'ollama',cloudConsent:false})
  configureAI(policy:typeof this.aiPolicy):void{this.aiPolicy=policy}
- aiFetcher(provider:AIProviderId,probe=false):Fetcher{
+ aiFetcher(provider:AIProviderId,probe=false,authorizedJob=false):Fetcher{
   return async(input,init)=>{
    const value=typeof input==='string'?input:input instanceof URL?input.toString():input.url
    const url=new URL(value),method=(init?.method??'GET').toUpperCase()
@@ -20,7 +20,7 @@ export class NetworkGuard {
    const selected=this.aiPolicy()
    const allowed=provider==='ollama'
     ? url.origin==='http://127.0.0.1:11434'&&((method==='GET'&&url.pathname==='/api/tags')||(method==='POST'&&url.pathname==='/api/chat'))
-    : !!target&&(probe||selected.provider===provider&&selected.cloudConsent)&&url.origin===target[0]&&
+    : !!target&&(probe||authorizedJob||selected.provider===provider&&selected.cloudConsent)&&url.origin===target[0]&&
       ((method==='GET'&&url.pathname===target[1])||(method==='POST'&&url.pathname===target[2]))
    const catalogCursor=provider==='claude'&&method==='GET'&&url.pathname==='/v1/models'&&
     [...url.searchParams.keys()].length===1&&url.searchParams.has('after_id')&&/^[a-zA-Z0-9_.:-]{1,160}$/.test(url.searchParams.get('after_id')??'')

@@ -10,6 +10,12 @@ from sidecar.audio_utils import AudioValidationError, read_wav, real_time_factor
 from sidecar.engine import SpeechEngine, SpeechEngineError
 
 
+def test_large_v3_is_available_as_a_multilingual_cpu_model(tmp_path):
+    engine = SpeechEngine(model="large-v3", cache_dir=tmp_path / "cache")
+    assert (engine.model_name, engine.device, engine.compute_type, engine.cpu_threads) == (
+        "large-v3", "cpu", "int8", 4)
+
+
 @pytest.fixture
 def wav(tmp_path):
     path = tmp_path / "tone.wav"

@@ -133,6 +133,7 @@ static void capture(DWORD pid, uint64_t expectedCreated) {
     check(client->Start());
     status("{\"type\":\"ready\",\"protocol\":1,\"rate\":48000,\"channels\":2,\"bits\":16}");
     uint64_t heartbeat = GetTickCount64();
+    uint64_t capturedFrames = 0;
     try {
         while (!stopping) {
             if (GetTickCount64() - heartbeat > 2000) { heartbeat = GetTickCount64(); status("{\"type\":\"heartbeat\"}"); }
@@ -140,9 +141,14 @@ static void capture(DWORD pid, uint64_t expectedCreated) {
             if (WaitForSingleObject(event.value, 25) == WAIT_FAILED) throw HRESULT_FROM_WIN32(GetLastError());
             for (int drained = 0; drained < 128 && !stopping; ++drained) {
                 UINT32 frames; check(reader->GetNextPacketSize(&frames)); if (!frames) break;
-                BYTE* data; DWORD flags; UINT64 position, qpc;
-                check(reader->GetBuffer(&data, &frames, &flags, &position, &qpc));
-                Packet p; p.header = {0x31415856, frames * 4, position, qpc, flags, 0};
+                BYTE* data; DWORD flags; UINT64 qpc;
+                check(reader->GetBuffer(&data, &frames, &flags, nullptr, &qpc));
+                // The process-loopback virtual client can return zero for every
+                // device position. Count actual drained frames instead; QPC is
+                // still WASAPI's acquisition timestamp. Advance before queue
+                // drops so the consumer can preserve any missing interval.
+                Packet p; p.header = {0x31415856, frames * 4, capturedFrames, qpc, flags, 0};
+                capturedFrames += frames;
                 try {
                     if (!frames || frames > 48000 || (!(flags & AUDCLNT_BUFFERFLAGS_SILENT) && !data)) throw E_UNEXPECTED;
                     p.data.resize(p.header.bytes, 0);

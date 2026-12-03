@@ -1,3 +1,4 @@
+import { SettingStatus, useAppliedSetting } from './SettingStatus'
 import { useEffect, useState } from 'react'
 import { aiProviderLabels, aiProviderSchema } from '../../../shared/ai-provider'
 import type { AIConfigurationCommand, AIProviderId, AIProviderView } from '../../../shared/ai-provider'
@@ -10,6 +11,9 @@ export function AIProviderSettings() {
   const [drafts, setDrafts] = useState<Partial<Record<AIProviderId, boolean>>>({})
   const [busy, setBusy] = useState(false), [tested, setTested] = useState(false)
   const [message, setMessage] = useState(''), [error, setError] = useState('')
+  const refresh = async () => { setView((await window.vinxaMeetings.aiProvider({ type: 'view' })).view) }
+  useAppliedSetting('ai', refresh)
+  useAppliedSetting('ai-key-removal', refresh)
   useEffect(() => {
     let active = true
     void window.vinxaMeetings.aiProvider({ type: 'view' }).then(result => {
@@ -37,7 +41,7 @@ export function AIProviderSettings() {
   const selection = { provider, model, cloudConsent: cloud && consent }
   const canTest = !!view && !!model && (!cloud || consent && (profile?.keyConfigured || drafts[provider]))
   return <section className="panel notes-settings" aria-labelledby="ai-provider-heading">
-    <h2 id="ai-provider-heading">AI Provider</h2>
+    <h2 id="ai-provider-heading">AI Provider</h2><SettingStatus name="ai" /><SettingStatus name="ai-key-removal" />
     <p className="muted">One provider and model generate Summary, Notes, Decisions and Actions, including individual section regeneration.</p>
     {view && <p>Active for future generation: <strong>{aiProviderLabels[view.provider]}</strong> · {view.model || 'No model configured'}.</p>}
     <label className="field">AI provider<select aria-label="AI provider" value={provider} disabled={!view || busy} onChange={event => {
@@ -63,7 +67,8 @@ export function AIProviderSettings() {
       {view && !view.secureStorageAvailable && <p className="error" role="alert">Windows secure key storage is unavailable. Reconnect when secure storage is available.</p>}
     </> : <><p>Local processing uses downloaded Ollama models at 127.0.0.1:11434. Meeting-insights generation stays on this computer.</p>
       <p className="field-help">Install Ollama from ollama.com/download and start it. To download a model, run <code>ollama pull &lt;model-name&gt;</code>, then reload models. Remote Ollama models are excluded.</p></>}
-    <button disabled={!view || busy || cloud && !(profile?.keyConfigured || drafts[provider])} onClick={() => void run({ type: 'models', provider })}>{busy ? 'Working…' : 'Load available models'}</button>
+    {profile?.keyConfigured && <p aria-label="Saved API key masked">Saved API key: ••••••••</p>}
+    <button disabled={!view || busy || cloud && (!consent || !(profile?.keyConfigured || drafts[provider]))} onClick={() => void run({ type: 'models', provider, cloudConsent: consent })}>{busy ? 'Working…' : 'Load available models'}</button>
     <label className="field">Model<select aria-label="AI model" value={model} disabled={!view || busy} onChange={event => { setModel(event.target.value); setTested(false); setError(''); setMessage('') }}>
       <option value="">Select a model</option>
       {[...new Set([...(model ? [model] : []), ...models])].map(name => <option key={name} value={name}>{name}</option>)}

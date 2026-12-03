@@ -1,3 +1,4 @@
+import { SettingStatus } from './SettingStatus'
 import { useEffect, useState } from 'react'
 import { notesSettingsSchema } from '../../../shared/meetings'
 import type { NotesSettings as Settings } from '../../../shared/meetings'
@@ -18,8 +19,8 @@ export function NotesSettings() {
     return () => { active = false }
   }, [])
   return <section className="panel notes-settings">
-    <h2>Meeting notes</h2>
-    <p className="muted">Configure note language and generation limits. Provider selection is in AI Provider above.</p>
+    <h2>Meeting notes</h2><SettingStatus name="notes" />
+    <p className="muted">Configure generation limits. Provider selection is in AI Provider above.</p>
     <form onSubmit={event => {
       event.preventDefault(); setBusy(true); setError(''); setNotice('')
       void window.vinxaMeetings.saveSettings(settings).then(value => {
@@ -27,11 +28,7 @@ export function NotesSettings() {
         setSettings(saved); setNotice('Notes settings saved.')
       }).catch(error => setError(error instanceof Error ? error.message : 'Settings could not be saved.')).finally(() => setBusy(false))
     }}>
-      <p className="field-help">Transcription language, model and refinement are configured in Speech configuration above. Notes language only controls generated notes.</p>
-      <label className="field">Notes language<select aria-label="Notes language" value={settings.notesLanguage} disabled={!loaded || busy}
-        onChange={event => setSettings({...settings, notesLanguage: notesSettingsSchema.shape.notesLanguage.parse(event.target.value)})}>
-        <option value="en">English</option><option value="hi">Hindi</option><option value="original">Original meeting language</option>
-      </select></label>
+      <p className="field-help">Meeting records are generated in English. Names, figures and technical terms retain their spoken wording. Transcription language is configured in Speech configuration above.</p>
       <p className="field-help">Names, technical terms and quoted phrases are kept as spoken.</p>
       <label className="field">Transcript characters per chunk<input type="number" min={1000} max={24000} value={settings.chunkCharacters}
         onChange={event => setSettings({ ...settings, chunkCharacters: Number(event.target.value) })} /></label>

@@ -11,7 +11,7 @@ export function StatusBadge({ snapshot }: { snapshot: Phase2Snapshot }) {
     <span className={`status ${snapshot.state}`} role="status">
       <span className="status-dot" />
       {label}
-      {snapshot.mode === 'local' && snapshot.state === 'recording' && snapshot.config.systemAudioEnabled && snapshot.meetingAudio &&
+      {snapshot.mode !== 'demo' && snapshot.state === 'recording' && snapshot.config.systemAudioEnabled && snapshot.meetingAudio &&
         <span className="capture-method" role="status" title={snapshot.meetingAudio.message}> · {snapshot.meetingAudio.state === 'fallback'
           ? 'Capturing ALL system audio (fallback)'
           : `${snapshot.meetingAudio.state === 'capturing' ? 'Capturing' : snapshot.meetingAudio.state === 'silent' ? 'No audio' : 'Waiting'}: ${snapshot.meetingAudio.label}`}</span>}

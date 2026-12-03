@@ -17,4 +17,13 @@ async function waitForSnapshot(page, predicate, timeout = 30000) {
       })
   )
 }
-module.exports = { waitForSnapshot }
+// Layout/controls fixtures accept the native prompt automatically. The separate
+// smoke-extra-consent test exercises the actual Windows dialog and cancellation.
+async function acceptRecordingConsentForFixture(desktop) {
+  await desktop.evaluate(({ dialog }) => {
+    const show=dialog.showMessageBox.bind(dialog)
+    dialog.showMessageBox=(...args)=>args.at(-1)?.title==='Before You Start Recording'
+      ? Promise.resolve({response:1,checkboxChecked:false}) : show(...args)
+  })
+}
+module.exports = { waitForSnapshot, acceptRecordingConsentForFixture }

@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { SidecarManager } from './sidecar-manager'
+import { SettingsManager, preparedSetting } from './settings-manager'
+import { z } from 'zod'
 
 class Child extends EventEmitter {
   stdout = new PassThrough()
@@ -81,6 +83,45 @@ function setup(overrides = {}) {
 }
 
 describe('sidecar supervisor', () => {
+  it('requires a matching revision acknowledgement, ignores stale acknowledgements, and rolls back on timeout', async () => {
+    const test = setup({ keepWarm: true }), start = test.manager.prewarm(); test.ready(); await start
+    const socket = test.sockets[0]; socket.heldTypes.add('reconfigure')
+    const operation = test.manager.reconfigure(2, 'a'.repeat(64), 100)
+    const control = socket.held[0]
+    socket.event({ type: 'status', sessionId: control.sessionId, generation: 0, status: 'standby', requestId: control.requestId, reconfigure: { revision: 1, ok: true } })
+    let acknowledged = false; void operation.then(() => { acknowledged = true })
+    await Promise.resolve(); expect(acknowledged).toBe(false)
+    socket.event({ type: 'status', sessionId: control.sessionId, generation: 0, status: 'standby', requestId: control.requestId, reconfigure: { revision: 2, ok: true } })
+    await operation; expect(acknowledged).toBe(true)
+    let value = 'old'
+    const persist = vi.fn(), coordinator = new SettingsManager(() => false, () => {})
+    coordinator.register('speech', { schema: z.string(), mode: 'immediate', owners: ['sidecar'], read: () => value,
+      prepare: async next => { await test.manager.reconfigure(3, 'b'.repeat(64), 15); return preparedSetting(() => { value = next }) }, persist })
+    await expect(coordinator.change('speech', 'new')).rejects.toThrow('timed out')
+    expect(value).toBe('old'); expect(persist).not.toHaveBeenCalled(); expect(coordinator.snapshot().states.speech.status).toBe('Failed')
+    await test.manager.stop()
+  })
+  it('keeps timed PCM sequence counters contiguous during deferred settings changes', async () => {
+    const test = setup({ keepWarm: true, protocolVersion: 2 })
+    const warm = test.manager.prewarm(); test.ready(); await warm; await test.manager.start(test.session)
+    let active = true, model = 'old'
+    const prepare = vi.fn(() => preparedSetting(() => {})), settings = new SettingsManager(() => active, () => {})
+    settings.register('model', { schema: z.string(), mode: 'next-boundary', boundary: 'session', owners: ['ASR'], read: () => model, prepare, persist: next => { model = next } })
+    for (let sequence = 0; sequence < 120; sequence++) {
+      if (sequence === 40) await settings.change('model', 'new')
+      if (sequence === 80) await settings.flush()
+      const pcm = new Uint8Array(3200); new DataView(pcm.buffer).setUint32(0, sequence, true)
+      expect(test.manager.sendFrame('system', pcm, { sequence, startSample: sequence * 1600, captureTimeMs: performance.now(), captureErrorMs: 0, sampleCount: 1600, captureKind: 'replay' })).toBe(true)
+      await Promise.resolve()
+    }
+    const frames = test.sockets[0].messages.filter((message): message is Uint8Array => message instanceof Uint8Array)
+    expect(frames).toHaveLength(120)
+    expect(frames.map(frame => new DataView(frame.buffer, frame.byteOffset).getUint32(4, true))).toEqual(Array.from({ length: 120 }, (_, n) => n))
+    expect(frames.map(frame => new DataView(frame.buffer, frame.byteOffset).getFloat64(8, true))).toEqual(Array.from({ length: 120 }, (_, n) => n * 1600))
+    expect(prepare).not.toHaveBeenCalled(); expect(test.children).toHaveLength(1)
+    await test.manager.endSession(); active = false; await settings.flush(); expect(model).toBe('new')
+    await test.manager.stop()
+  })
   it('drops pending Local epochs before socket writes, filters stale text, and keeps Remote independent of the mic barrier', async () => {
     const test = setup()
     const policy = { micMuted: false, blocked: false, micCaptureAvailable: true, recordingActive: true, epoch: 0 }

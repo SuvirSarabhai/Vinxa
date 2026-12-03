@@ -1,13 +1,14 @@
+import { SettingStatus, useAppliedSetting } from './ui/SettingStatus'
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import type { Phase5Request, Phase5Result } from '../../shared/phase5'
 import { timestamp } from './ui/session'
-import { AskVinxa } from './ui/AskVinxa'
 import { SpeechSettings } from './ui/SpeechSettings'
 
 /** Shared tools content, embedded in the main workspace sidebar navigation. */
 export function Phase5Tools({ embedded = false, demo = false }: { embedded?: boolean; demo?: boolean }) {
   const [overview, setOverview] = useState<Phase5Result | null>(null)
+  useAppliedSetting('meeting-detection', async () => { setOverview(await window.vinxaPhase5.request({ type:'overview' })) })
   const [detail, setDetail] = useState<Phase5Result | null>(null)
   const [id, setId] = useState('')
   const [busy, setBusy] = useState(false)
@@ -73,12 +74,11 @@ export function Phase5Tools({ embedded = false, demo = false }: { embedded?: boo
         <p>Runs locally on saved system audio using optional Sherpa ONNX models. Labels are estimates, not identities. Mixed passages retain Remote.</p>
         <button disabled={!id} onClick={() => void run({ type: 'cluster', id })}>Cluster selected meeting</button>
       </section>
-      <AskVinxa meetings={overview?.meetings ?? []}/>
-      <section className="panel"><h2>Meeting detection</h2>
+      <section className="panel"><h2>Meeting detection</h2><SettingStatus name="meeting-detection" />
         <label className="check"><input type="checkbox" checked={overview?.detecting ?? false} onChange={e => void run({ type: 'detect', enabled: e.target.checked })} />Offer recording when a Zoom/Teams call window appears</label>
         <p>Window-title hints can miss calls or give false positives. Meet/browser calls remain manual. Consent is always required.</p>
       </section>
-      <section className="panel"><h2>Encrypted local storage</h2><p>{overview?.encryption ?? 'Checking Windows EFS…'}</p>
+      <section className="panel"><h2>Encrypted local storage</h2><SettingStatus name="encryption" /><p>{overview?.encryption ?? 'Checking Windows EFS…'}</p>
         <p>EFS requires a supported Windows edition and NTFS volume. Back up your encryption certificate with cipher /x. Exports are outside the profile’s protection.</p>
         <button onClick={() => void run({ type: 'encryption' })}>Enable EFS on next launch</button>
       </section>
