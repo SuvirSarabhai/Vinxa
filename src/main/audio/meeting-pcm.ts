@@ -28,6 +28,7 @@ export class MeetingPcmBridge {
   private encoder?: PcmEncoder
   private nextPosition?: number
   private lastQpc?: number
+  private nextQpc?: number
   private startSample = 0
   private emitted = 0
   private sequence = 0
@@ -39,12 +40,14 @@ export class MeetingPcmBridge {
     const count = packet.pcm.length / 4
     if (packet.flags & 4) throw new Error('WASAPI reported an invalid acquisition timestamp.')
     if (this.nextPosition !== undefined && packet.position < this.nextPosition) throw new Error('Meeting audio clock moved backwards.')
-    const elapsedMs = this.lastQpc === undefined ? 0 : packet.qpcMs - this.lastQpc
-    if (elapsedMs < 0) throw new Error('Meeting acquisition timestamp moved backwards.')
+    const elapsedMs = this.nextQpc === undefined ? 0 : packet.qpcMs - this.nextQpc
+    // Compare packet starts, rather than the predicted end of the previous
+    // packet: valid WASAPI timestamps can jitter by fractions of a millisecond.
+    if (this.lastQpc !== undefined && packet.qpcMs < this.lastQpc) throw new Error('Meeting acquisition timestamp moved backwards.')
     // Position gaps and sleep/resume must remain gaps in saved audio and the existing source-gap protocol.
-    if (this.nextPosition !== undefined && (packet.position !== this.nextPosition || elapsedMs > 250)) {
+    if (this.nextPosition !== undefined && (packet.position !== this.nextPosition || elapsedMs > 250 || (packet.flags & 1))) {
       const missing = packet.position - this.nextPosition
-      if (missing > 0 && missing <= 12000 && elapsedMs <= 250 && this.encoder) {
+      if (missing > 0 && missing <= 12000 && elapsedMs <= 250 && !(packet.flags & 1) && this.encoder) {
         // Like the existing worklet, bounded short gaps are zero-filled on the same clock.
         // Flushing a partial frame here would shift subsequent audio by its padding.
         this.encoder.push([new Float32Array(missing)])
@@ -69,11 +72,12 @@ export class MeetingPcmBridge {
     }
     this.encoder.push([left, right])
     this.nextPosition = packet.position + count
-    this.lastQpc = packet.qpcMs + count / 48
+    this.lastQpc = packet.qpcMs
+    this.nextQpc = packet.qpcMs + count / 48
   }
   finish(): number {
     const padding = this.encoder?.finish() ?? 0
-    this.encoder = undefined; this.nextPosition = undefined; this.lastQpc = undefined
+    this.encoder = undefined; this.nextPosition = undefined; this.lastQpc = undefined; this.nextQpc = undefined
     return padding
   }
 }

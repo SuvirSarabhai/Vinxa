@@ -14,7 +14,7 @@ function TranscriptView({ snapshot }: { snapshot: Phase2Snapshot }) {
     .map((segment) => segment.text)
     .join('\n')
   useEffect(() => {
-    if (following.current) end.current?.scrollIntoView({ block: 'nearest' })
+    if (following.current && (snapshot.segments.length || snapshot.pauses.length)) end.current?.scrollIntoView({ block: 'nearest' })
   }, [
     snapshot.segments.length,
     snapshot.segments.at(-1)?.text,

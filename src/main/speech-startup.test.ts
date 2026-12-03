@@ -17,6 +17,7 @@ vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn() }, Menu: { buildFromTemplate: vi.fn() },
   Tray: class { setToolTip() {} setContextMenu() {} on() {} },
   BrowserWindow: class { webContents = { setWindowOpenHandler() {}, on() {} }
+    getBounds() { return {width:1120,height:760} } getContentBounds() { return {width:1102,height:687} } setMinimumSize() {}
     once() {} on() {} loadFile() {} loadURL() {} hookWindowMessage() {}
     isDestroyed() { return false }
     unhookWindowMessage = fake.unhook }
@@ -66,8 +67,15 @@ it('shuts down speech even if diagnostic capture cleanup fails', async () => {
   fake.captureStop.mockRejectedValue(new Error('Capture cleanup failed'))
   const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
   await import('./index')
-  await vi.waitFor(() => expect(fake.capture).toHaveBeenCalledOnce())
-  expect(fake.installPhase2).not.toHaveBeenCalled()
+  await vi.waitFor(() => expect(fake.installPhase2).toHaveBeenCalledOnce())
+  expect(fake.capture).not.toHaveBeenCalled()
+  const diagnostic = fake.installPhase2.mock.calls[0][4]
+  const config = { title: 'Diagnostic', microphoneEnabled: true, systemAudioEnabled: true, microphoneDeviceId: null }
+  await expect(diagnostic.start(config, 'unauthorized', {})).rejects.toThrow('consent')
+  expect(fake.capture).not.toHaveBeenCalled()
+  diagnostic.bindOwner({ hasConsent: (id: string) => id === 'authorized' })
+  await diagnostic.start(config, 'authorized', { notice: vi.fn() })
+  expect(fake.capture).toHaveBeenCalledOnce()
   fake.handlers.get('before-quit')({ preventDefault: vi.fn() })
   await vi.waitFor(() => expect(fake.quit).toHaveBeenCalledOnce())
   expect(fake.captureStop).toHaveBeenCalledOnce()

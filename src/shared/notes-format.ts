@@ -18,8 +18,9 @@ export function recordText(value:string, speakerNames:string[] = []):string {
 }
 
 export function actionSentence(action: {task:string; owner:string|null; due:string|null}):string {
-  const sentence = (value:string) => value.trim().replace(/[.\s]+$/, '') + '.'
-  return sentence(action.task) + (action.owner ? ' Owner: ' + sentence(action.owner) : '') + (action.due ? ' Due: ' + sentence(action.due) : '')
+  const owner = (action.owner?.trim() || 'Unassigned').replace(/[:\r\n]+/g,' ')
+  const task = action.task.trim().replace(/[\r\n]+/g,' ')
+  return owner+': '+task+(action.due ? ' (Due: '+action.due.trim().replace(/[\r\n]+/g,' ')+')' : '')
 }
 
 type TopicWithBullets = {title:string; bullets:{text:string; sourceIds:string[]}[]}
@@ -67,6 +68,6 @@ export function notesText(detail: MeetingDetail, markdown = false): string {
   return [heading('Summary'), '', e(detail.insights?.summary ?? 'Notes are not available.'), '', heading('Notes'), '',
     ...(notes.length ? notes.flatMap(note => [heading(e(note.title), 3), ...note.bullets.map(b => '- '+e(b.text)), '']) : ['No separate discussion points were recorded.', '']),
     heading('Decisions'), '', ...(detail.insights?.decisions.length ? detail.insights.decisions.map(d => '- '+e(d.text)) : ['No confirmed decisions were recorded.']), '',
-    heading('Actions'), '', ...(detail.actions.length ? detail.actions.map(a => '- ['+(a.status==='done' ? 'x' : ' ')+'] '+e(actionSentence(a))) : ['No action items were recorded.']), ''
+    heading('Actions'), '', ...(detail.actions.length ? detail.actions.map(a => '- ['+(a.status==='done' ? 'x' : ' ')+'] '+(markdown ? markdownText(actionSentence({...a,task:recordText(a.task,speakers)})) : actionSentence({...a,task:recordText(a.task,speakers)}))) : ['No action items were recorded.']), ''
   ].join('\n')
 }

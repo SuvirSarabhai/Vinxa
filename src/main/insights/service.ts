@@ -22,7 +22,12 @@ export async function generateNotes(provider: NotesProvider, transcript: Transcr
     signal?.throwIfAborted()
     // Short references keep prompts small even when stored segment IDs are UUIDs.
     const segments = new Map(transcript.map((segment, index) => [String(index + 1), segment]))
-    const chunks = transcriptChunks(Array.from(segments, ([id, segment]) => ({ ...segment, id })), chunkCharacters, speakerNames)
+    const budget = Math.min(chunkCharacters, provider.name === 'ollama' ? 6000 : 24000)
+    const chunks = transcriptChunks(Array.from(segments, ([id, segment]) => ({ ...segment, id })), budget, speakerNames, Math.floor(budget/5))
+    const duration = Math.max(0,...transcript.map(s=>s.endMs))/60000
+    const length = duration<5 ? 'up to about 150' : duration<=20 ? '250–500' : duration<=60 ? '500–1000' : '900–1600'
+    const people = [...new Set(transcript.map(s=>speakerNames[s.speakerId ?? ''] ?? speakerNames[s.source]).filter(Boolean))]
+    const recordRules = '\nSummary target for the full meeting: '+length+' words, only when supported by evidence; never pad. Notes must be more detailed than Summary and follow the order discussed. Write English.\nPARTICIPANT_NAMES_JSON\n'+JSON.stringify(people)
     if (!chunks.length) return { status: 'completed', insights: { summary: '', decisions: [], actionItems: [] },
       message: 'The transcript is empty.', metrics }
     const availability = await provider.available(signal)
@@ -52,7 +57,7 @@ export async function generateNotes(provider: NotesProvider, transcript: Transcr
         let responded = false
         try {
           const response = await provider.generate({ allowedSourceIds, signal, ...(responseSchema ? {responseSchema} : {}),
-            prompt: prompt + referenceInstructions + (validationError ? '\nCorrect this validation error and return the complete JSON again: ' + validationError : '') })
+            prompt: prompt + recordRules + referenceInstructions + (validationError ? '\nCorrect this validation error and return the complete JSON again: ' + validationError : '') })
           responded = true
           signal?.throwIfAborted()
           metrics.push({ phase, ...response.metrics, retries: attempt })
@@ -95,13 +100,20 @@ export async function generateNotes(provider: NotesProvider, transcript: Transcr
           ]
           const invalid = references.find(item => item.id !== null && !allowed.has(item.id))
           if (invalid) throw new Error(invalid.path + ': reference is outside this request. Select an ID from ALLOWED_REFERENCE_IDS_JSON.')
+          for (const claim of [...value.decisions,...value.actionItems]) {
+            const evidence=segments.get(claim.sourceId)!.text
+            if (claim.evidence_quote && !evidence.includes(claim.evidence_quote)) throw new Error('evidence_quote must appear verbatim in its cited transcript segment.')
+            // Older cached/provider responses used only sourceId. Retain their
+            // exact supporting utterance as evidence; never invent a quotation.
+            claim.evidence_quote ??= evidence
+          }
           if (value.decisions.some(decision => {
             const segment = segments.get(decision.sourceId)!
             return decision.atMs < segment.startMs || decision.atMs > segment.endMs
           })) {
             throw new Error('Each decision timestamp must fall inside an original transcript segment.')
           }
-          const grounded = groundClaims(value, segments, Object.values(speakerNames))
+          const grounded = groundClaims(value, segments, Object.values(speakerNames),speakerNames)
           grounded.notes = discussionNotes(grounded.notes ?? [],grounded.decisions.map(item=>item.text),grounded.actionItems)
           const retained = new Set(grounded.notes.flatMap(note => note.bullets.flatMap(b => b.sourceIds)))
           for(const topic of requiredNotes)for(const bullet of topic.bullets){
@@ -175,10 +187,11 @@ export async function generateNotes(provider: NotesProvider, transcript: Transcr
     if (insights.notes?.length) insights.notes=discussionNotes(insights.notes,insights.decisions.map(item=>item.text),insights.actionItems)
     return { status: 'completed', metrics, message: 'Notes generated.',
       sources: { summary: insights.summarySourceId ? segments.get(insights.summarySourceId)!.id : null,
+        decisionQuotes: insights.decisions.map(item=>item.evidence_quote!), actionQuotes: insights.actionItems.map(item=>item.evidence_quote!),
         decisions: insights.decisions.map(item => segments.get(item.sourceId)!.id),
         actions: insights.actionItems.map(item => segments.get(item.sourceId)!.id) },
-      insights: { summary: insights.summary, ...(insights.notes?.length ? {notes: insights.notes.map(note => ({title: note.title, bullets: note.bullets.map(b => ({text: b.text, sourceIds: [...new Set(b.sourceIds.map(id => segments.get(id)!.id))]}))}))} : {}), decisions: insights.decisions.map(({ sourceId, ...item }) => item),
-        actionItems: insights.actionItems.map(({ sourceId, ...item }) => item) } }
+      insights: { summary: insights.summary, ...(insights.notes?.length ? {notes: insights.notes.map(note => ({title: note.title, bullets: note.bullets.map(b => ({text: b.text, sourceIds: [...new Set(b.sourceIds.map(id => segments.get(id)!.id))]}))}))} : {}), decisions: insights.decisions.map(({ sourceId, evidence_quote, ...item }) => item),
+        actionItems: insights.actionItems.map(({ sourceId, evidence_quote, ...item }) => item) } }
   } catch (error) {
     return { status: signal?.aborted || error instanceof ProviderUnavailable ? 'pending' : 'failed',
       message: signal?.aborted ? 'Notes paused for recording; queued for retry.' : error instanceof Error ? error.message : 'Notes generation failed.', metrics }

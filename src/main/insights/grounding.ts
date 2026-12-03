@@ -1,6 +1,7 @@
 import type { TranscriptSegment } from '../../shared/contracts'
 import type { CitedNotes } from './prompts'
 import { recordText } from '../../shared/notes-format'
+import {transcriptSpeaker} from '../../shared/speaker-label'
 
 const uncertainty = /\b(?:maybe|perhaps|might|could|suggest|suggested|propose|proposed|consider|considering|what if|should we)\b/i
 const commitment = /\b(?:i will|i'll|we will|we'll|will|shall|assigned|tasked|responsible|please|let's|action item|committed|commit to)\b|करूँगा|करूंगी|करेंगे|भेजूँगा|भेजेगी|करना है/i
@@ -57,7 +58,7 @@ function actionable(task:string):boolean {
 }
 
 /** Conservative post-generation checks. Evidence IDs remain internal metadata. */
-export function groundClaims(value:CitedNotes,segments:Map<string,TranscriptSegment>,speakerNames:string[]=[]):CitedNotes {
+export function groundClaims(value:CitedNotes,segments:Map<string,TranscriptSegment>,speakerNames:string[]=[],names?:{mic:string;system:string;[id:string]:string}):CitedNotes {
   const clean=(text:string)=>recordText(text,speakerNames)
   const prepared:CitedNotes={...value,summary:clean(value.summary),
     decisions:value.decisions.map(item=>({...item,text:clean(item.text)})).filter(item=>item.text),
@@ -89,7 +90,11 @@ export function groundClaims(value:CitedNotes,segments:Map<string,TranscriptSegm
       (uncertainty.test(current) && !/\b(?:will|shall|assigned|please|committed)\b/i.test(current)))return []
     const task=clearTask(item.task,item.owner)
     if(!actionable(task) || !numbersSupported(task,nearby) || !hasContentOverlap(task,nearby))return []
-    const owner=item.owner&&assignedOwner(item.owner,current)?item.owner:null
+    const source=segments.get(item.sourceId)!
+    const speaker=names?transcriptSpeaker(source,names):null
+    const selfCommitment=speaker&&speaker!=='Unknown'&&item.owner?.toLocaleLowerCase()===speaker.toLocaleLowerCase()&&
+      /(?:^|[.!?]\s*)(?:(?:yes|okay|ok|sure)[,\s]+)?(?:i\s+(?:will|shall)|i['’]ll|मैं\s)/i.test(current)
+    const owner=item.owner&&(assignedOwner(item.owner,current)||selfCommitment)?item.owner:null
     const due=item.due&&explicitDue(item.due,current)?item.due:null
     return [{...item,task,owner,due}]
   })

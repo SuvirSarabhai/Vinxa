@@ -3,11 +3,11 @@ import type { MeetingCommand, MeetingDetail } from '../../../shared/meetings'
 import type { IntelligenceEdit, IntelligenceSection } from '../../../shared/intelligence'
 import type { SearchResult } from '../../../shared/phase4'
 import { transcriptSpeaker } from '../../../shared/speaker-label'
-import { RefinementReview } from './RefinementReview'
 import { actionSentence, discussionNotes, notesText, recordText } from '../../../shared/notes-format'
 import { timestamp } from './session'
 import { Icon } from './Icon'
-import { SpeakerManagement, SpeakerCorrection } from './SpeakerManagement'
+import { Participants } from './Participants'
+import { EnhanceTranscript } from './EnhanceTranscript'
 import { ActiveAIProvider } from './AIProviderSettings'
 
 const tabs = ['Summary', 'Notes', 'Transcript', 'Decisions', 'Actions', 'Bookmarks']
@@ -16,7 +16,7 @@ export function MeetingDetailView({detail, command, busy, target}: {
 }) {
   const [tab, setTab] = useState('Summary')
   const [title, setTitle] = useState(detail.meeting.title)
-  const [names, setNames] = useState(detail.speakers)
+  const [showParticipants, setShowParticipants] = useState(false)
   const [editing, setEditing] = useState<IntelligenceEdit|null>(null)
   const [replaceEdits, setReplaceEdits] = useState(false)
   const [copyMessage, setCopyMessage] = useState('')
@@ -26,7 +26,7 @@ export function MeetingDetailView({detail, command, busy, target}: {
   const visibleNotes=detail.intelligence?.origins.notes==='edited' ? detail.insights?.notes ?? [] : discussionNotes(detail.insights?.notes ?? [],detail.insights?.decisions.map(d=>d.text) ?? [],detail.actions,speakerNames)
   const locked = busy || meeting.notesStatus === 'processing'
   const editable = ['completed','interrupted','error'].includes(meeting.recordingStatus)
-  useEffect(() => {setTitle(meeting.title); setNames(detail.speakers)}, [meeting.id, meeting.title, detail.speakers.mic, detail.speakers.system])
+  useEffect(() => {setTitle(meeting.title)}, [meeting.id, meeting.title])
   useEffect(() => {setEditing(null); setJump(null); setCopyMessage('')}, [meeting.id])
   useEffect(() => {
     if (!target) return
@@ -60,30 +60,14 @@ export function MeetingDetailView({detail, command, busy, target}: {
     <div className="section-heading"><span className="icon-tile"><Icon name="transcript"/></span><div><h2>{meeting.title}</h2>
       <p className="muted">{new Date(meeting.startedAt).toLocaleString()} · {timestamp(meeting.duration)}</p></div></div>
     <p role="status">Recording {meeting.recordingStatus} · Notes {meeting.notesStatus}</p>
+    <form className="meeting-edit" onSubmit={e => {e.preventDefault(); void command({type:'rename', id:meeting.id, title})}}>
+      <label>Meeting title<input aria-label="Saved meeting title" maxLength={160} required value={title} onChange={e => setTitle(e.target.value)}/></label><button disabled={locked || !title.trim()}>Rename meeting</button>
+    </form>
+    <button aria-expanded={showParticipants} onClick={() => setShowParticipants(value => !value)}>Participants</button>
+    {showParticipants && <Participants key={meeting.id} detail={detail} command={command} busy={locked}/>}
+    <EnhanceTranscript detail={detail} command={command} busy={busy}/>
     {meeting.error && <p role="alert" className="error">{meeting.error}</p>}
     {meeting.notesMessage && <p className="notice">{meeting.notesMessage}</p>}
-    {!detail.refinement && <div className="notice" role="status">
-      <p>Transcript refinement was not enabled for this recording. The text shown is the saved live transcript.</p>
-      {meeting.recordingStatus === 'completed' && !detail.insights && <>
-        <p>Refine the saved audio with small using the current speech language and hotwords. Ollama is needed for notes, not refinement.</p>
-        <button disabled={busy} onClick={() => void command({ type: 'refinement', action: 'start', id: meeting.id })}>Refine saved audio with small</button>
-      </>}
-    </div>}
-    {detail.refinement && <div className="notice" role="status">
-      <p>Transcript refinement: {detail.refinement.candidate ? 'ready for review' : detail.refinement.status}. {detail.refinement.message}</p>
-      <RefinementReview detail={detail} busy={busy} command={command} />
-      {meeting.recordingStatus === 'completed' && ['pending', 'skipped'].includes(detail.refinement.status) && !detail.insights &&
-        <button disabled={busy} onClick={() => void command({ type: 'refinement', action: 'start', id: meeting.id })}>
-          {detail.refinement.status === 'pending' ? 'Start queued refinement' : 'Refine saved audio with small'}
-        </button>}
-      {meeting.recordingStatus === 'completed' && ['pending', 'running', 'failed'].includes(detail.refinement.status) && <>
-        {detail.refinement.status === 'failed' && <button disabled={busy}
-          onClick={() => void command({ type: 'refinement', action: 'retry', id: meeting.id })}>Retry refinement</button>}
-        <button disabled={busy} onClick={() => void command({ type: 'refinement', action: 'use-live', id: meeting.id })}>
-          {detail.refinement.status === 'running' ? 'Cancel refinement and use live transcript' : 'Use live transcript for notes'}
-        </button>
-      </>}
-    </div>}
     <div className="intelligence-toolbar">
       <button disabled={!detail.insights} onClick={() => void copy(false)}>Copy notes</button>
       <button disabled={!detail.insights} onClick={() => void copy(true)}>Copy Markdown</button>
@@ -140,26 +124,21 @@ export function MeetingDetailView({detail, command, busy, target}: {
         </fieldset>
       </form>}
       {!editing && tab==='Summary' && <>
-        <form className="meeting-edit" onSubmit={e => {e.preventDefault(); void command({type:'rename', id:meeting.id, title})}}>
-          <label>Meeting title<input aria-label="Saved meeting title" maxLength={160} required value={title} onChange={e => setTitle(e.target.value)}/></label><button disabled={locked || !title.trim()}>Rename meeting</button>
-        </form>
         <small className="muted">Title: {meeting.titleOrigin === 'edited' ? 'Edited by you' : 'Original'}</small>
         <h3>Summary</h3><p id={'passage-'+meeting.id} className={'notes-text '+(target?.category==='Summary' ? 'search-match' : '')}>{detail.insights?.summary || 'No summary is saved yet.'}</p>
         {citations(meta?.sources.summary ?? [])}
-        <h3>Speaker names</h3>{(['mic','system'] as const).map(source => <form className="meeting-edit" key={source} onSubmit={e => {e.preventDefault(); void command({type:'speaker', id:meeting.id, source, name:names[source]})}}>
-          <label>{source==='mic' ? 'Microphone speaker' : 'System audio speaker'}<input aria-label={source==='mic' ? 'Microphone speaker name' : 'Remote speaker name'} required maxLength={160} value={names[source]} onChange={e => setNames({...names, [source]:e.target.value})}/></label><button disabled={locked || !names[source].trim()}>Save name</button>
-        </form>)}
       </>}
       {!editing && tab==='Notes' && <>{!visibleNotes.length && <p>{detail.insights ? 'No separate discussion points were recorded.' : 'No discussion notes are saved yet. Generate notes or add your own topics.'}</p>}
-        {visibleNotes.map((note, i) => <section className="topic-notes" key={i}><h3>{recordText(note.title,speakerNames)}</h3><ul>{note.bullets.map((bullet, j) => <li key={j}>{recordText(bullet.text,speakerNames)}</li>)}</ul></section>)}
+        {visibleNotes.map((note, i) => <section className="topic-notes" key={i}><h3>{i+1}. {recordText(note.title,speakerNames)}</h3><ul>{note.bullets.map((bullet, j) => <li key={j}>{recordText(bullet.text,speakerNames)}</li>)}</ul></section>)}
       </>}
-      {tab==='Transcript' && <><SpeakerManagement detail={detail} command={command} busy={locked}/><div className="saved-transcript">{!detail.transcript.length && <p>No finalized transcript was captured.</p>}{detail.transcript.map(segment => <article id={'passage-'+segment.id} className={'segment '+((jump ?? target?.segmentId)===segment.id ? 'search-match' : '')} key={segment.id}>
-        <time>{timestamp(segment.startMs)}</time><div><strong>{transcriptSpeaker(segment, detail.speakers)}</strong><p>{segment.text}</p><SpeakerCorrection detail={detail} segmentId={segment.id} command={command} busy={locked}/></div></article>)}</div></>}
-      {!editing && tab==='Decisions' && (detail.insights?.decisions.length ? <ul className="saved-items">{detail.insights.decisions.map((item, i) => <li key={i}>{recordText(item.text,speakerNames)}</li>)}</ul> : <p>No confirmed decisions were recorded.</p>)}
+      {tab==='Transcript' && <div className="saved-transcript">{!detail.transcript.length && <p>No finalized transcript was captured.</p>}{detail.transcript.map(segment => <article id={'passage-'+segment.id} className={'segment '+((jump ?? target?.segmentId)===segment.id ? 'search-match' : '')} key={segment.id}>
+        <time>{timestamp(segment.startMs)}</time><p><strong>{transcriptSpeaker(segment, detail.speakers)}:</strong> {segment.text}</p></article>)}</div>}
+      {!editing && tab==='Decisions' && (detail.insights?.decisions.length ? <ul className="saved-items">{detail.insights.decisions.map((item, i) => <li key={i}>{recordText(item.text,speakerNames)}</li>)}</ul> : <p>No decisions were recorded in this meeting.</p>)}
       {!editing && tab==='Actions' && (detail.actions.length ? <ul className="saved-items">{detail.actions.map(item => <li id={'passage-'+item.id} className={target?.targetId===item.id ? 'search-match' : ''} key={item.id}>
-        <label className="check"><input type="checkbox" disabled={locked} checked={item.status==='done'} onChange={e => void command({type:'action', id:meeting.id, actionId:item.id, status:e.target.checked ? 'done' : 'pending'})}/><span>{recordText(actionSentence(item),speakerNames)}</span></label></li>)}</ul> : <p>No action items were recorded.</p>)}
+        <label className="check"><input type="checkbox" disabled={locked} checked={item.status==='done'} onChange={e => void command({type:'action', id:meeting.id, actionId:item.id, status:e.target.checked ? 'done' : 'pending'})}/><span>{actionSentence({...item,task:recordText(item.task,speakerNames)})}</span></label></li>)}</ul> : <p>No action items were recorded.</p>)}
       {tab==='Bookmarks' && <ul className="saved-items">{!detail.bookmarks?.length && <li>No bookmarks are saved.</li>}{detail.bookmarks?.map(bookmark => <li key={bookmark.id}>
         <button onClick={() => {const segment=detail.transcript.find(s => s.startMs<=bookmark.atMs && s.endMs>=bookmark.atMs); if (segment) {setJump(segment.id); setTab('Transcript')}}}>{timestamp(bookmark.atMs)} · {bookmark.note}</button>
+        {detail.transcript.filter(s => s.startMs<=bookmark.atMs && s.endMs>=bookmark.atMs).map(s => <p key={s.id}>{transcriptSpeaker(s,detail.speakers)}: {s.text}</p>)}
         {!detail.transcript.some(s => s.startMs<=bookmark.atMs && s.endMs>=bookmark.atMs) && <small>No transcript at this moment.</small>}</li>)}</ul>}
     </div>
     <div className="regenerate-controls">

@@ -4,13 +4,14 @@ import type {RecordingBackend} from '../shared/phase2'
 import {pcmFormat} from '../shared/pcm'
 export class DiskSpace {
  warning=''
- readonly location:string
+ get location():string{return join(this.root,'meetings')}
+ private get root():string{return typeof this.userData==='function'?this.userData():this.userData}
  private timer?:ReturnType<typeof setInterval>
- constructor(private readonly userData:string,private readonly changed:()=>void,
-  private readonly inspect:typeof statfs=statfs){this.location=join(userData,'meetings')}
+ constructor(private readonly userData:string|(()=>string),private readonly changed:()=>void,
+  private readonly inspect:typeof statfs=statfs){}
  async check(sources:number):Promise<string>{
   try{
-   const space=await this.inspect(this.userData)
+   const space=await this.inspect(this.root)
    const perHour=pcmFormat.sampleRate*1*2*3600*Math.max(1,sources)
    const reserve=128*1024*1024+perHour/6
    this.warning=Number(space.bavail)*Number(space.bsize)<reserve?
@@ -19,7 +20,8 @@ export class DiskSpace {
   this.changed();return this.warning
  }
  wrap(backend:RecordingBackend):RecordingBackend{
-  return {...backend,start:async(config,id,events,epoch)=>{
+  return {...backend,
+      get mode() { return backend.mode },start:async(config,id,events,epoch)=>{
    const sources=Number(config.microphoneEnabled)+Number(config.systemAudioEnabled)
    await this.check(sources)
    await backend.start(config,id,events,epoch)

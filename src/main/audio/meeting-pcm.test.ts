@@ -13,6 +13,22 @@ function packet(position = 0, qpcMs = 1000, frames = 4800): Buffer {
   return bytes
 }
 describe('native PCM bridge', () => {
+  it('accepts small timestamp jitter while retaining measured sample continuity', () => {
+    const samples: number[] = [], bridge = new MeetingPcmBridge(0, (_pcm, metadata) => samples.push(metadata.startSample))
+    const decoder = new NativePacketDecoder(p => bridge.packet(p, 0, 1))
+    decoder.push(packet(0, 1000)); decoder.push(packet(4800, 1099)); decoder.push(packet(9600, 1200))
+    bridge.finish()
+    expect(samples).toEqual([16000, 17600, 19200])
+    expect(() => bridge.packet({ pcm: Buffer.alloc(19200), position: 14400, qpcMs: 1300, flags: 0 }, 0, 1)).not.toThrow()
+    expect(() => bridge.packet({ pcm: Buffer.alloc(19200), position: 19200, qpcMs: 1299, flags: 0 }, 0, 1)).toThrow('timestamp moved backwards')
+  })
+  it('reanchors to acquisition time on a driver discontinuity even when the drained-frame counter is contiguous', () => {
+    const samples: number[] = [], bridge = new MeetingPcmBridge(0, (_pcm, metadata) => samples.push(metadata.startSample))
+    bridge.packet({ pcm: Buffer.alloc(19200), position: 0, qpcMs: 1000, flags: 0 }, 0, 1)
+    bridge.packet({ pcm: Buffer.alloc(19200), position: 4800, qpcMs: 1250, flags: 1 }, 0, 1)
+    bridge.finish()
+    expect(samples).toEqual([16000, 20000])
+  })
   it('decodes fragmented/coalesced packets, downmixes/resamples, and uses the mic session epoch', () => {
     const frames: { pcm: Uint8Array; metadata: AudioFrameMetadata }[] = []
     const bridge = new MeetingPcmBridge(5000, (pcm, metadata) => frames.push({ pcm, metadata }))

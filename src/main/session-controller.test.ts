@@ -1,3 +1,4 @@
+import { confirmWithConsent } from './consent-test-helper'
 import { describe, expect, it, vi } from 'vitest'
 import { SessionController } from './session-controller'
 import type { BackendEvents, ConsentRecord, RecordingBackend } from '../shared/phase2'
@@ -23,8 +24,25 @@ function harness(saveConsent = vi.fn<(record: ConsentRecord) => Promise<void>>()
 }
 
 describe('SessionController', () => {
+  it('rejects missing, mismatched, revoked and reused session consent tokens before any backend work', async () => {
+    const target = harness(), c = target.controller
+    c.requestStart()
+    await expect(c.confirm(config, true)).rejects.toThrow('token')
+    const first = c.acknowledgeConsent(config, true)
+    await expect(c.confirm({ ...config, systemAudioEnabled: false }, true, first.token)).rejects.toThrow('token')
+    c.cancel()
+    expect(target.backend.start).not.toHaveBeenCalled(); expect(target.saveConsent).not.toHaveBeenCalled()
+    c.requestStart()
+    await expect(c.confirm(config, true, first.token)).rejects.toThrow('token')
+    const second = c.acknowledgeConsent(config, true)
+    expect(second.sessionId).not.toBe(first.sessionId)
+    await c.confirm(config, true, second.token); await c.stop(); c.requestStart()
+    await expect(c.confirm(config, true, second.token)).rejects.toThrow('token')
+    expect(target.backend.start).toHaveBeenCalledTimes(1)
+    c.cancel()
+  })
   it('discards only uncommitted Local captions at a mute boundary and retains committed text and Remote captions', async () => {
-    const target = harness(); target.controller.requestStart(); await target.controller.confirm(config, true)
+    const target = harness(); target.controller.requestStart(); await confirmWithConsent(target.controller, config)
     const base = { meetingId: target.sessionId(), speakerId: 'you', text: 'saved words', startMs: 0, endMs: 100 }
     target.events().transcript({ ...base, id: 'committed', source: 'mic', isFinal: true })
     target.events().transcript({ ...base, id: 'local-preview', source: 'mic', isFinal: false })
@@ -45,7 +63,7 @@ describe('SessionController', () => {
       callbacks.captureStarted?.()
     })
     target.controller.requestStart()
-    const starting = target.controller.confirm(config, true)
+    const starting = confirmWithConsent(target.controller, config)
     await waiting
     expect(target.controller.snapshot()).toMatchObject({ state: 'recording', busy: true, captureReady: false })
     finish(); await starting
@@ -55,7 +73,7 @@ describe('SessionController', () => {
   it('clears the deleted meeting from snapshots and preserves an open consent request', async () => {
     const {controller,sessionId} = harness()
     controller.requestStart()
-    await controller.confirm(config, true)
+    await confirmWithConsent(controller, config)
     await controller.stop()
     controller.requestStart()
     const request = controller.snapshot().consentRequest
@@ -65,7 +83,7 @@ describe('SessionController', () => {
   it('publishes real session times, retains the clock through pauses, and freezes it on Stop', async () => {
     const target = harness()
     target.controller.requestStart()
-    await target.controller.confirm(config, true)
+    await confirmWithConsent(target.controller, config)
     expect(target.controller.snapshot()).toMatchObject({ startedAtMs: 1000, endedAtMs: null })
     target.time(2500)
     await target.controller.pauseResume()
@@ -77,18 +95,18 @@ describe('SessionController', () => {
     target.time(9000)
     expect(target.controller.snapshot()).toMatchObject({ state: 'completed', startedAtMs: 1000, endedAtMs: 6000 })
     target.controller.requestStart()
-    await target.controller.confirm(config, true)
+    await confirmWithConsent(target.controller, config)
     expect(target.controller.snapshot()).toMatchObject({ startedAtMs: 9000, endedAtMs: null })
     await target.controller.stop()
   })
   it('requires a start request and explicit consent before calling the backend', async () => {
     const target = harness()
-    await expect(target.controller.confirm(config, true)).rejects.toThrow('Start a session')
+    await expect(confirmWithConsent(target.controller, config)).rejects.toThrow('Start a session')
     target.controller.requestStart()
     await expect(target.controller.confirm(config, false)).rejects.toThrow('Consent is required')
     expect(target.backend.start).not.toHaveBeenCalled()
     expect(target.saveConsent).not.toHaveBeenCalled()
-    await target.controller.confirm(config, true)
+    await confirmWithConsent(target.controller, config)
     expect(target.saveConsent).toHaveBeenCalledWith(expect.objectContaining({ mode: 'demo', statementVersion: 'phase2-v1' }))
     expect(target.backend.start).toHaveBeenCalledTimes(1)
     expect(target.controller.snapshot().state).toBe('recording')
@@ -99,7 +117,7 @@ describe('SessionController', () => {
     const pending = new Promise<void>((resolve) => { finishWrite = resolve })
     const target = harness(vi.fn<(record: ConsentRecord) => Promise<void>>().mockReturnValue(pending))
     target.controller.requestStart()
-    const confirmation = target.controller.confirm(config, true)
+    const confirmation = confirmWithConsent(target.controller, config)
     target.controller.cancel()
     target.controller.requestStart()
     finishWrite()
@@ -112,10 +130,10 @@ describe('SessionController', () => {
     const target = harness()
     target.saveConsent.mockRejectedValueOnce(new Error('Disk unavailable'))
     target.controller.requestStart()
-    await expect(target.controller.confirm(config, true)).rejects.toThrow()
+    await expect(confirmWithConsent(target.controller, config)).rejects.toThrow()
     expect(target.backend.start).not.toHaveBeenCalled()
     expect(target.controller.snapshot()).toMatchObject({ state: 'awaiting-consent', busy: false })
-    await target.controller.confirm(config, true)
+    await confirmWithConsent(target.controller, config)
     expect(target.controller.snapshot().state).toBe('recording')
   })
 
@@ -123,7 +141,7 @@ describe('SessionController', () => {
     const target = harness()
     target.backend.start.mockRejectedValueOnce(new Error('Unavailable'))
     target.controller.requestStart()
-    await expect(target.controller.confirm(config, true)).rejects.toThrow('could not start')
+    await expect(confirmWithConsent(target.controller, config)).rejects.toThrow('could not start')
     expect(target.backend.stop).toHaveBeenCalled()
     expect(target.controller.snapshot()).toMatchObject({ state: 'error', busy: false })
   })
@@ -131,7 +149,7 @@ describe('SessionController', () => {
   it('replaces partial text, ignores late partials, and rejects disabled or foreign sources', async () => {
     const target = harness()
     target.controller.requestStart()
-    await target.controller.confirm({ ...config, systemAudioEnabled: false }, true)
+    await confirmWithConsent(target.controller, { ...config, systemAudioEnabled: false })
     const partial = { id: 'one', meetingId: target.sessionId(), source: 'mic' as const, speakerId: 'you', text: 'Hello', startMs: 0, endMs: 300, isFinal: false }
     target.events().transcript(partial)
     target.events().transcript({ ...partial, text: 'Hello team', endMs: 500, isFinal: true })
@@ -145,7 +163,7 @@ describe('SessionController', () => {
   it('preserves pause gaps and accepts final transcript flushing during stop', async () => {
     const target = harness()
     target.controller.requestStart()
-    await target.controller.confirm(config, true)
+    await confirmWithConsent(target.controller, config)
     target.time(1500)
     await target.controller.pauseResume()
     expect(target.controller.snapshot().state).toBe('paused')
@@ -163,12 +181,12 @@ describe('SessionController', () => {
   it('ignores events from old sessions after a new consent flow starts', async () => {
     const target = harness()
     target.controller.requestStart()
-    await target.controller.confirm(config, true)
+    await confirmWithConsent(target.controller, config)
     const oldEvents = target.events()
     const oldId = target.sessionId()
     await target.controller.stop()
     target.controller.requestStart()
-    await target.controller.confirm(config, true)
+    await confirmWithConsent(target.controller, config)
     oldEvents.transcript({ id: 'stale', meetingId: oldId, source: 'mic', speakerId: null, text: 'Old words', startMs: 0, endMs: 10, isFinal: true })
     oldEvents.failure()
     expect(target.controller.snapshot()).toMatchObject({ state: 'recording', segments: [] })
@@ -180,7 +198,7 @@ describe('SessionController', () => {
   it('accepts revised provisional timing and removes an empty cancellation final', async () => {
     const target = harness()
     target.controller.requestStart()
-    await target.controller.confirm(config, true)
+    await confirmWithConsent(target.controller, config)
     const partial = { id: 'partial', meetingId: target.sessionId(), source: 'mic' as const, speakerId: null,
       text: 'Unconfirmed', startMs: 0, endMs: 100, isFinal: false }
     target.events().transcript(partial)
@@ -193,7 +211,7 @@ describe('SessionController', () => {
   it('preserves finals and removes provisional text if Stop cannot complete', async () => {
     const target = harness()
     target.controller.requestStart()
-    await target.controller.confirm(config, true)
+    await confirmWithConsent(target.controller, config)
     const segment = { id: 'final', meetingId: target.sessionId(), source: 'mic' as const, speakerId: null,
       text: 'Retained', startMs: 0, endMs: 100, isFinal: true }
     target.events().transcript(segment)

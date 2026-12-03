@@ -17,8 +17,7 @@ describe('persisted exports',()=>{it('escapes markup, preserves Hindi, timestamp
  expect(md).toContain('नमस्ते');expect(md).toContain('[00:00:05]');expect(md).toContain('Notes are not available')
  expect(html).toContain('&lt;script&gt;');expect(html).toContain('&lt;img src=x&gt;');expect(html).not.toContain('<img src=x>')
  store.replaceInsights(id,{summary:'सारांश',decisions:[{text:'Ship',atMs:5000}],actionItems:[{task:'Send plan',owner:null,due:null,status:'done'}]},'ollama','test')
- expect(meetingMarkdown(store.get(id))).toContain('- [x] Send plan')
- expect(meetingMarkdown(store.get(id))).not.toContain('Unassigned')
+ expect(meetingMarkdown(store.get(id))).toContain('- [x] Unassigned: Send plan')
  }finally{store.close();rmSync(dir,{recursive:true,force:true})}
 })
 it('renders previously saved notes without transcript artifacts while retaining the transcript',()=>{

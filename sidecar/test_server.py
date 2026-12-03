@@ -106,6 +106,33 @@ async def authenticated(server, token):
     return socket
 
 
+def test_reconfigure_revision_ack_on_authenticated_transport(monkeypatch):
+    fingerprint = 'a' * 64
+    monkeypatch.setenv('VINXA_SETTINGS_FINGERPRINT', fingerprint)
+    async def run():
+        token = secrets.token_hex(32)
+        async with transport_server(token, str(uuid.uuid4()), 0) as server:
+            socket = await authenticated(server, token)
+            server.standby = True  # Prepared idle component, no model or physical capture.
+            message = control(server, 'reconfigure', revision=2, fingerprint=fingerprint)
+            for _ in range(2):
+                await socket.send(json.dumps(message))
+                event = await receive(socket)
+                assert event['requestId'] == message['requestId']
+                assert event['reconfigure'] == {'revision': 2, 'ok': True}
+            await socket.send(json.dumps(control(server, 'reconfigure', revision=3, fingerprint='b' * 64)))
+            assert not (await receive(socket))['reconfigure']['ok']
+            await socket.send(json.dumps(control(server, 'reconfigure', revision=1, fingerprint=fingerprint)))
+            ping = control(server)
+            await socket.send(json.dumps(ping))
+            # No acknowledgement of the stale revision is queued ahead of ping.
+            assert (await receive(socket))['requestId'] == ping['requestId']
+            await socket.send(json.dumps(control(server, 'stop')))
+            await receive(socket)
+            await socket.close()
+    asyncio.run(run())
+
+
 def test_bind_config_health_stop_and_cleanup():
     async def run():
         token = secrets.token_hex(32)

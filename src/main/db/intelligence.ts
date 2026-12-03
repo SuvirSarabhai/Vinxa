@@ -6,7 +6,7 @@ import { intelligenceEditSchema, intelligenceMetaSchema, topicNoteSchema } from 
 import type { IntelligenceEdit, IntelligenceSection, RegenerationOptions } from '../../shared/intelligence'
 
 const sections: IntelligenceSection[] = ['summary', 'notes', 'decisions', 'actions']
-const tables = ['meeting_notes', 'decisions', 'action_items', 'notes_sections', 'note_sources', 'note_evidence', 'insight_meta'] as const
+const tables = ['meeting_notes', 'decisions', 'action_items', 'notes_sections', 'note_sources', 'note_evidence', 'insight_meta', 'claim_evidence', 'version_note_evidence'] as const
 type Row = Record<string, string | number | null>
 
 export function topicNotes(store: MeetingStore, id: string) {
@@ -14,7 +14,7 @@ export function topicNotes(store: MeetingStore, id: string) {
     .map(row => topicNoteSchema.parse({ title: row.title, bullets: JSON.parse(row.body) }))
 }
 function evidence(store: MeetingStore, id: string, target: string): string[] {
-  return (store.db.prepare('SELECT segmentId FROM note_evidence WHERE meetingId=? AND targetId=? ORDER BY rowid').all(id, target) as {segmentId:string}[]).map(row => row.segmentId)
+  return (store.db.prepare('SELECT segmentId FROM note_evidence WHERE meetingId=? AND targetId=? UNION SELECT segmentId FROM version_note_evidence WHERE meetingId=? AND targetId=?').all(id, target,id,target) as {segmentId:string}[]).map(row => row.segmentId)
 }
 export function intelligenceMeta(store: MeetingStore, id: string) {
   const rows = store.db.prepare('SELECT section,origin,language FROM insight_meta WHERE meetingId=?').all(id) as {section:IntelligenceSection;origin:'generated'|'edited';language:string}[]
@@ -37,8 +37,11 @@ function assertEditable(store: MeetingStore, id: string): void {
   if (!['completed', 'processing', 'interrupted', 'error'].includes(meeting.recordingStatus)) throw new Error('Finish saving the recording before editing notes.')
 }
 function validateSources(store: MeetingStore, id: string, sourceIds: string[]): void {
-  const find = store.db.prepare('SELECT 1 FROM transcript_segments WHERE meetingId=? AND id=?')
-  if (new Set(sourceIds).size !== sourceIds.length || sourceIds.some(source => !find.get(id, source))) {
+  if(!sourceIds.length)return
+  const existing=new Set([...store.transcript(id),...store.originalTranscript(id)].map(s=>s.id))
+  for(const row of store.db.prepare("SELECT segments FROM transcript_versions WHERE meetingId=? AND status='completed'").all(id) as {segments:string}[])
+    for(const segment of JSON.parse(row.segments) as {id:string}[])existing.add(segment.id)
+  if (new Set(sourceIds).size !== sourceIds.length || sourceIds.some(source => !existing.has(source))) {
     throw new Error('A note citation does not exist in this meeting.')
   }
 }
@@ -46,12 +49,17 @@ function link(store: MeetingStore, id: string, target: string, ids: string[]): v
   validateSources(store, id, ids)
   store.db.prepare('DELETE FROM note_evidence WHERE meetingId=? AND targetId=?').run(id, target)
   store.db.prepare('DELETE FROM note_sources WHERE meetingId=? AND targetId=?').run(id, target)
-  for (const segment of ids) store.db.prepare('INSERT INTO note_evidence VALUES (?,?,?)').run(id, target, segment)
-  if (ids.length) store.db.prepare('INSERT INTO note_sources VALUES (?,?,?)').run(id, target, ids[0])
+  store.db.prepare('DELETE FROM version_note_evidence WHERE meetingId=? AND targetId=?').run(id,target)
+  const original=ids.filter(segment=>store.db.prepare('SELECT 1 FROM transcript_segments WHERE meetingId=? AND id=?').get(id,segment))
+  for (const segment of ids) store.db.prepare(original.includes(segment)?'INSERT INTO note_evidence VALUES (?,?,?)':'INSERT INTO version_note_evidence VALUES (?,?,?)').run(id, target, segment)
+  if (original.length) store.db.prepare('INSERT INTO note_sources VALUES (?,?,?)').run(id, target, original[0])
 }
 function clearTargets(store: MeetingStore, id: string, table: 'decisions' | 'action_items' | 'notes_sections'): void {
   const targets = store.db.prepare(`SELECT id FROM ${table} WHERE meetingId=?`).all(id) as {id:string}[]
-  for (const target of targets) link(store, id, target.id, [])
+  for (const target of targets) {
+    link(store, id, target.id, [])
+    store.db.prepare('DELETE FROM claim_evidence WHERE meetingId=? AND targetId=?').run(id,target.id)
+  }
   store.db.prepare(`DELETE FROM ${table} WHERE meetingId=?`).run(id)
 }
 function changed(store: MeetingStore, id: string): void {
@@ -102,6 +110,7 @@ export function saveGenerated(store: MeetingStore, id: string, input: MeetingIns
         }
         store.db.prepare('INSERT INTO decisions VALUES (?,?,?,?)').run(target, id, item.text, item.atMs)
         link(store, id, target, source ? [source] : [])
+        if (sources?.decisionQuotes?.[index]) store.db.prepare('INSERT OR REPLACE INTO claim_evidence VALUES (?,?,?)').run(id,target,sources.decisionQuotes[index])
       }
     }
     if (selected.includes('actions')) {
@@ -112,6 +121,7 @@ export function saveGenerated(store: MeetingStore, id: string, input: MeetingIns
         if (sources && !source) throw new Error('A generated action requires transcript evidence.')
         store.db.prepare('INSERT INTO action_items VALUES (?,?,?,?,?,?)').run(target, id, item.task, item.owner, item.due, old?.status ?? item.status)
         link(store, id, target, source ? [source] : [])
+        if (sources?.actionQuotes?.[index]) store.db.prepare('INSERT OR REPLACE INTO claim_evidence VALUES (?,?,?)').run(id,target,sources.actionQuotes[index])
       }
     }
     for (const section of selected) meta(store, id, section, 'generated', language)
@@ -161,7 +171,7 @@ export function undoIntelligence(store: MeetingStore, id: string): void {
     if (!version) throw new Error('No previous notes version is available.')
     const saved = JSON.parse(version.snapshot) as Record<string, Row[]>
     for (const table of tables) store.db.prepare(`DELETE FROM ${table} WHERE meetingId=?`).run(id)
-    for (const table of tables) for (const row of saved[table]) {
+    for (const table of tables) for (const row of saved[table] ?? []) {
       const columns = Object.keys(row)
       store.db.prepare(`INSERT INTO ${table} (${columns.join(',')}) VALUES (${columns.map(() => '?').join(',')})`).run(...Object.values(row))
     }

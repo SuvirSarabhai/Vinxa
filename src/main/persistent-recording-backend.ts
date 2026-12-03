@@ -46,7 +46,7 @@ export function withMeetingPersistence(backend: RecordingBackend, store: Meeting
     return stopping
   }
   return {
-    mode: backend.mode,
+    get mode() { return backend.mode },
     bindOwner: owner => backend.bindOwner?.(owner),
     onEngine: listener => backend.onEngine?.(listener) ?? (() => undefined),
     async start(config, id, events, epoch) {
@@ -68,11 +68,11 @@ export function withMeetingPersistence(backend: RecordingBackend, store: Meeting
           failure,
           async audioFrame(source, pcm, metadata) {
             try { await session.spool!.append(source, pcm, metadata) }
-            catch (error) { failure('Audio could not be saved. ' + errorMessage(error)); throw error }
+            catch (error) { session.failure ??= 'Audio could not be saved. ' + errorMessage(error); events.notice(session.failure + ' Recording continues; partial files are retained.') }
           },
           async sourceEnded(source, padding) {
             try { await session.spool!.endSource(source, padding) }
-            catch (error) { failure('Audio source could not be finalized. ' + errorMessage(error)); throw error }
+            catch (error) { session.failure ??= 'Audio source could not be finalized. ' + errorMessage(error); events.notice(session.failure + ' Partial files are retained.') }
           },
           transcript(segment) {
             if (segment.meetingId !== id) return

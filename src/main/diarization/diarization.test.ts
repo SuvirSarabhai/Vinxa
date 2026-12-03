@@ -1,3 +1,4 @@
+import { confirmWithConsent } from '../consent-test-helper'
 import { afterEach, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -123,7 +124,7 @@ it('taps remote PCM, preserves byte-for-byte capture and STT callbacks, and upda
   const diarization=withDiarization(backend,store,()=>{},folder,(r)=>{receive=r;return {offer:w=>windows.push(w),close:async()=>{}}})
   const persisted=withMeetingPersistence(diarization.backend,store,{generate:async()=>{}},()=>{},async()=>({paths:{microphoneAudioPath:null,systemAudioPath:null},append:async(_s,p)=>{saved.push(Buffer.from(p))},endSource:async()=>{},finalize:async()=>({microphoneAudioPath:null,systemAudioPath:null})}))
   const controller=new SessionController(persisted,async()=>{})
-  controller.requestStart();await controller.confirm(config,true)
+  controller.requestStart();await confirmWithConsent(controller, config)
   const id=controller.snapshot().sessionId!
   for(let i=0;i<20;i++){
     await callbacks.audioFrame?.('mic',pcm,{startSample:i*1600})

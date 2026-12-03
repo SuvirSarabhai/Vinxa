@@ -17,6 +17,9 @@ export async function eraseFile(path:string):Promise<void>{
  await unlink(path)
 }
 export async function deleteMeeting(store:MeetingStore,id:string,erase=eraseFile):Promise<void>{
+ store.db.prepare('DELETE FROM participant_fts WHERE meetingId=?').run(id)
+ store.db.prepare('DELETE FROM workspace_transcript_fts WHERE meetingId=?').run(id)
+ store.db.prepare('DELETE FROM workspace_action_fts WHERE meetingId=?').run(id)
  assertMeetingIdle(store,id)
  if(store.db.prepare("SELECT 1 FROM meetings WHERE recordingStatus IN ('recording','paused','stopping','processing') OR notesStatus='processing'").get())throw new Error('Finish other recording or notes jobs before deleting.')
  const meeting=store.meeting(id)

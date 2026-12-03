@@ -119,7 +119,7 @@ export class MeetingNotesService {
       }
       if (result.status === 'completed' && result.insights) {
         if(section==='notes') result.insights.notes=discussionNotes(result.insights.notes ?? [],detail.insights?.decisions.map(item=>item.text) ?? [],detail.actions)
-        this.store.replaceInsights(id, result.insights, provider.name, provider.model, result.sources, options, settings.notesLanguage)
+        this.store.replaceInsights(id, result.insights, provider.name, provider.model, result.sources, options, 'en')
         this.store.db.prepare("DELETE FROM postprocess_chunks WHERE meetingId=? AND stage='notes'").run(id)
       }
       else if (hasSavedNotes) retainPrevious(result.message)

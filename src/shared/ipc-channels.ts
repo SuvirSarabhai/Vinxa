@@ -1,4 +1,5 @@
 export const ipcChannels = {
+  enhancementCommand:'enhancement:command',
   captureMicState: 'capture:mic-state', captureMicAck: 'capture:mic-ack', captureMicCheck: 'capture:mic-check',
   diarizationCommand: 'diarization:command',
   notesEdit: 'notes:edit', notesReview: 'notes:review', notesUndo: 'notes:undo',

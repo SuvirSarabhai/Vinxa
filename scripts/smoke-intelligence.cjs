@@ -16,9 +16,9 @@ async function main(){
   const store=new MeetingStore(profile),id=randomUUID(),other=randomUUID()
   for(const [i,meetingId] of [id,other].entries()){
     store.create(meetingId,{title:i ? 'Other Vinxa review' : 'Vinxa intelligence fixture',microphoneEnabled:true,systemAudioEnabled:false,microphoneDeviceId:null},Date.now()-60000+i)
-    store.saveFinal({id:'source-'+i,meetingId,source:'mic',speakerId:'you',text:i ? 'Vinxa beta review is Monday.' : 'Navya will send the Vinxa plan on Friday. We agreed to ship the beta.',startMs:1000,endMs:5000,isFinal:true})
+    store.saveFinal({id:'source-'+i,meetingId,source:'mic',speakerId:'you',text:i ? 'Vinxa beta review is Monday.' : 'The API compatibility risk needs review before release. Navya will send the Vinxa plan on Friday. We agreed to ship the beta.',startMs:1000,endMs:5000,isFinal:true})
     store.recording(meetingId,'completed',Date.now())
-    store.replaceInsights(meetingId,{summary:'Initial Vinxa summary',notes:[{title:'Release planning',bullets:[{text:'Send the Vinxa plan.',sourceIds:['source-'+i]}]}],decisions:[{text:'Ship beta',atMs:1000}],actionItems:[{task:'Send plan',owner:'Navya',due:'Friday',status:'pending'}]},'fixture','mock',{summary:'source-'+i,decisions:['source-'+i],actions:['source-'+i]})
+    store.replaceInsights(meetingId,{summary:'Initial Vinxa summary',notes:[{title:'Release planning',bullets:[{text:'The API compatibility risk needs review before release.',sourceIds:['source-'+i]}]}],decisions:[{text:'Ship beta',atMs:1000}],actionItems:[{task:'Send plan',owner:'Navya',due:'Friday',status:'pending'}]},'fixture','mock',{summary:'source-'+i,decisions:['source-'+i],actions:['source-'+i]})
   }
   store.setSetting('notes',JSON.stringify(notesSettingsSchema.parse({ollamaModel:'vinxa-intelligence-mock'})))
   store.close()
@@ -40,12 +40,20 @@ async function main(){
     }
     res.end(JSON.stringify({message:{content:JSON.stringify(content)},done:true}))
   })
-  await new Promise((resolveListen,reject)=>{server.once('error',reject);server.listen(11434,'127.0.0.1',resolveListen)})
+  const isolatedHTTP=process.env.VINXA_SMOKE_IN_PROCESS_HTTP==='1'
+  await new Promise((resolveListen,reject)=>{server.once('error',reject);server.listen(isolatedHTTP?0:11434,'127.0.0.1',resolveListen)})
   let desktop
   try{
     const env={...process.env,VINXA_BACKEND:'local',VINXA_SMOKE_USER_DATA:profile,VINXA_SIDECAR_SOURCE:resolve('.'),HF_HUB_OFFLINE:'1'}
     for(const key of ['ELECTRON_RUN_AS_NODE','ELECTRON_RENDERER_URL','VINXA_CAPTURE_TEST'])delete env[key]
     desktop=await _electron.launch({executablePath:require('electron'),args:[resolve('.')],env,timeout:30000})
+    if(isolatedHTTP)await desktop.evaluate((_electron,port)=>{
+      const original=globalThis.fetch
+      globalThis.fetch=(input,init)=>{
+        const url=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url)
+        return original(url.origin==='http://127.0.0.1:11434'?'http://127.0.0.1:'+port+url.pathname+url.search:input,init)
+      }
+    },server.address().port)
     const page=await desktop.firstWindow()
     page.on('pageerror',e=>report.errors.push(e.message));page.on('request',req=>{if(/^https?:/.test(req.url()))report.requests.push(req.url())})
     const pass=text=>{report.checks.push(text);console.log('PASS:',text)}
@@ -71,7 +79,7 @@ async function main(){
     await page.getByLabel('Owner',{exact:true}).fill('Aarav')
     await page.getByLabel('Due date',{exact:true}).fill('2026-12-04')
     await page.getByRole('button',{name:'Save edits',exact:true}).click()
-    await page.getByText('Send plan. Owner: Aarav. Due: 2026-12-04.',{exact:true}).waitFor()
+    await page.getByText('Aarav: Send plan (Due: 2026-12-04)',{exact:true}).waitFor()
     await page.getByRole('button',{name:'Mark as reviewed',exact:true}).click()
     await page.getByRole('button',{name:'Mark unreviewed',exact:true}).waitFor()
     await page.getByRole('button',{name:'Back to library',exact:true}).click()
@@ -115,7 +123,7 @@ async function main(){
     await page.getByRole('tab',{name:'Notes',exact:true}).click()
     await page.screenshot({path:join(artifacts,'topic-notes.png'),fullPage:true})
     pass('Clipboard matches Markdown export; real PDF saved with topic notes')
-    await page.getByRole('button',{name:'Tools',exact:true}).click()
+    await page.getByRole('navigation',{name:'Main navigation'}).getByRole('button',{name:'Ask Vinxa',exact:true}).click()
     const ask=page.getByRole('region',{name:'Ask Vinxa',exact:true})
     await ask.getByRole('textbox',{name:'Ask question'}).fill('What is the Vinxa plan?')
     await ask.getByRole('button',{name:'Ask Vinxa',exact:true}).click()
@@ -136,7 +144,7 @@ async function main(){
     await ask.screenshot({path:join(artifacts,'ask-answer.png')})
     await ask.locator('.ask-turn').last().locator('.segment button').first().click()
     await page.locator('.saved-transcript .search-match').waitFor()
-    await page.getByRole('button',{name:'Tools',exact:true}).click()
+    await page.getByRole('navigation',{name:'Main navigation'}).getByRole('button',{name:'Ask Vinxa',exact:true}).click()
     await ask.getByLabel('Ask meeting scope').waitFor()
     await ask.getByLabel('Ask meeting scope').selectOption(id)
     await ask.getByRole('textbox',{name:'Ask question'}).fill('Vinxa unanswerablebudget')

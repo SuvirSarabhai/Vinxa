@@ -1,29 +1,34 @@
 // Live, audible opt-in spike. Captures only our synthetic source, never a microphone.
+require('./register-typescript.cjs')
 const { spawn } = require('node:child_process')
 const { writeFile, mkdir } = require('node:fs/promises')
 const path = require('node:path')
 const root = path.resolve(__dirname, '..')
+const { MeetingPcmBridge, NativePacketDecoder } = require('../src/main/audio/meeting-pcm.ts')
 async function main() {
   const helper = process.argv[2] ? path.resolve(process.argv[2]) : path.join(root, 'build/meeting-audio/vinxa-meeting-audio.exe')
   const target = spawn(path.join(root, 'build/meeting-audio/test-tone.exe'), ['440'], { windowsHide: true, stdio: 'ignore' })
   const other = spawn(path.join(root, 'build/meeting-audio/test-tone.exe'), ['880'], { windowsHide: true, stdio: 'ignore' })
   const child = spawn(helper, ['--pid', String(target.pid)], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] })
-  let buffer = Buffer.alloc(0), diagnostics = '', frames = [], status = '', failed = ''
+  let diagnostics = '', frames = [], status = '', failed = '', clockSent = 0, offset
+  const converted = [], metadata = []
+  const bridge = new MeetingPcmBridge(performance.now(), (pcm, timing) => { converted.push(Buffer.from(pcm)); metadata.push(timing) })
+  const decoder = new NativePacketDecoder(packet => {
+    frames.push(Buffer.from(packet.pcm))
+    if (offset !== undefined) bridge.packet(packet, offset, 1)
+  })
   child.stdout.on('data', chunk => {
-    buffer = Buffer.concat([buffer, chunk])
-    while (buffer.length >= 32) {
-      const size = buffer.readUInt32LE(4)
-      if (buffer.readUInt32LE(0) !== 0x31415856 || size > 192000 || size % 4) { failed = 'Invalid helper packet'; child.kill(); return }
-      if (buffer.length < size + 32) return
-      frames.push(Buffer.from(buffer.subarray(32, size + 32))); buffer = buffer.subarray(size + 32)
-    }
+    try { decoder.push(chunk) }
+    catch (error) { failed = error.message; child.kill() }
   })
   child.stderr.setEncoding('utf8')
   child.stderr.on('data', chunk => {
     diagnostics += chunk; status += chunk
     while (diagnostics.includes('\n')) {
       const at = diagnostics.indexOf('\n'), line = diagnostics.slice(0, at); diagnostics = diagnostics.slice(at + 1)
-      if (JSON.parse(line).type === 'ready') child.stdin.write('clock\n')
+      const message = JSON.parse(line)
+      if (message.type === 'ready') { clockSent = performance.now(); child.stdin.write('clock\n') }
+      if (message.type === 'clock') offset = (clockSent + performance.now()) / 2 - message.qpc / 10000
     }
   })
   child.stdin.on('error', () => {})
@@ -32,6 +37,7 @@ async function main() {
   const force = setTimeout(() => child.kill(), 8000)
   try {
     const code = await new Promise(resolve => child.once('close', resolve))
+    try { decoder.finish(); bridge.finish() } catch (error) { failed ||= error.message }
     const pcm = Buffer.concat(frames)
     let energy = 0, c440 = 0, s440 = 0, c880 = 0, s880 = 0
     // A single channel, after the first 0.5 seconds; compare spectral projections.
@@ -44,9 +50,11 @@ async function main() {
     }
     const targetAmplitude = 2 * Math.hypot(c440, s440) / n, otherAmplitude = 2 * Math.hypot(c880, s880) / n
     const ratioDb = 20 * Math.log10(Math.max(otherAmplitude, 1e-12) / Math.max(targetAmplitude, 1e-12))
+    const monotonic = metadata.every((frame, index) => !index || frame.sequence === metadata[index - 1].sequence + 1 && frame.startSample >= metadata[index - 1].startSample + 1600)
     const result = { helper, exitCode: code, pcmBytes: pcm.length, seconds: pcm.length / 192000,
+      pipelineFrames: converted.length, pipelineSampleRate: 16000, pipelineMonotonic: monotonic,
       rms: Math.sqrt(energy / n), targetAmplitude, otherAmplitude, otherToTargetDb: ratioDb,
-      passed: !failed && code === 0 && pcm.length > 192000 && targetAmplitude > 0.005 && ratioDb < -40, failed, status }
+      passed: !failed && code === 0 && pcm.length > 192000 && converted.length > 10 && monotonic && targetAmplitude > 0.005 && ratioDb < -40, failed, status }
     const directory = path.join(root, 'tmp/aud12-spike'); await mkdir(directory, { recursive: true })
     const header = Buffer.alloc(44); header.write('RIFF'); header.writeUInt32LE(pcm.length + 36, 4); header.write('WAVEfmt ', 8)
     header.writeUInt32LE(16, 16); header.writeUInt16LE(1, 20); header.writeUInt16LE(2, 22); header.writeUInt32LE(48000, 24)

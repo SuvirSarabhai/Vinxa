@@ -31,7 +31,8 @@ async function main() {
     request.on('data', chunk => body += chunk)
     request.on('end', () => { const payload = JSON.parse(body); response.end(JSON.stringify({ done: true, message: { content: JSON.stringify(payload.messages.at(-1).content.includes('Connection test only') ? { ok: true } : { summary: 'We approved PostgreSQL 17 for the backend.', summarySourceId: '1', notes: [], decisions: [], actionItems: [] }) } })) })
   })
-  await new Promise((done, reject) => { ollama.once('error', reject); ollama.listen(11434, '127.0.0.1', done) })
+  const inProcessFixture = process.env.VINXA_SMOKE_IN_PROCESS_HTTP === '1'
+  if (!inProcessFixture) await new Promise((done, reject) => { ollama.once('error', reject); ollama.listen(11434, '127.0.0.1', done) })
   const env = { ...process.env }
   for (const name of Object.keys(env)) if (name.startsWith('VINXA_') || ['ELECTRON_RUN_AS_NODE', 'ELECTRON_RENDERER_URL'].includes(name)) delete env[name]
   Object.assign(env, { VINXA_BACKEND: 'local', VINXA_SMOKE_USER_DATA: profile, HF_HUB_OFFLINE: '1' })
@@ -40,6 +41,16 @@ async function main() {
   let desktop
   try {
     desktop = await launch()
+    if (inProcessFixture) await desktop.evaluate(() => {
+      const original = globalThis.fetch
+      globalThis.fetch = async (input, init) => {
+        const url = String(input)
+        if (!url.startsWith('http://127.0.0.1:11434/')) return original(input, init)
+        if (url.endsWith('/api/tags')) return Response.json({models:[{name:'vinxa-acceptance-fixture'}]})
+        const body=JSON.parse(String(init.body)), prompt=body.messages.at(-1).content
+        return Response.json({done:true,message:{content:JSON.stringify(prompt.includes('Connection test only') ? {ok:true} : {summary:'We approved PostgreSQL 17 for the backend.',summarySourceId:'1',notes:[],decisions:[],actionItems:[]})}})
+      }
+    })
     assert.equal(realpathSync.native(await desktop.evaluate(({ app }) => app.getPath('userData'))), realpathSync.native(profile))
     if (executable) {
       assert.equal(await desktop.evaluate(({ app }) => app.isPackaged), true)
@@ -85,7 +96,7 @@ async function main() {
       await page.getByRole('combobox', { name: 'Do you already have an API key?', exact: true }).selectOption('no')
       await page.getByRole('button', { name: 'Open official API key page', exact: true }).waitFor()
       await page.getByRole('combobox', { name: 'Do you already have an API key?', exact: true }).selectOption('yes')
-      assert.equal(await page.locator('input[type="password"]').count(), 0, 'Raw keys must stay outside React')
+      assert.equal(await page.locator('[aria-labelledby="ai-provider-heading"] input[type="password"]').count(), 0, 'Insight keys use the native secure dialog')
       await page.getByRole('checkbox', { name: /I allow meeting transcript content/ }).check()
       await page.getByRole('button', { name: 'Enter API key securely', exact: true }).click()
       const driving = promisify(execFile)('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', resolve('scripts/test-api-key-dialog.ps1')], { windowsHide: true, timeout: 120000 })
@@ -133,6 +144,6 @@ async function main() {
     assert.deepEqual(report.errors, []); report.passed = true
     console.log('PASS AI Provider packaged/native/SQLite acceptance checks with synthetic transports')
   } catch (error) { report.failure = String(error); throw error }
-  finally { await desktop?.close(); await new Promise(done => ollama.close(done)); writeFileSync(join(directory, 'report.json'), JSON.stringify(report, null, 2)) }
+  finally { await desktop?.close(); if (!inProcessFixture) await new Promise(done => ollama.close(done)); writeFileSync(join(directory, 'report.json'), JSON.stringify(report, null, 2)) }
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })

@@ -2,11 +2,13 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { defaultHotkeys, hotkeysSchema } from '../../../shared/phase2'
 import type { Hotkeys, Phase2Snapshot } from '../../../shared/phase2'
+import { SettingStatus } from './SettingStatus'
 import { Icon } from './Icon'
 import { SpeechSettings } from './SpeechSettings'
 import { NotesSettings } from './NotesSettings'
 import { AIProviderSettings } from './AIProviderSettings'
 import { PrivacyStatus } from './PrivacyStatus'
+import { RecordingFolder } from './RecordingFolder'
 import type { CommandHandler } from './session'
 import { MicrophoneControl, MicrophoneDisclosure } from './MicrophoneControl'
 
@@ -95,7 +97,7 @@ export function Settings({
             <Icon name="settings" />
           </span>
           <div>
-            <h2>Global keyboard shortcuts</h2>
+            <h2>Global keyboard shortcuts</h2><SettingStatus name="hotkeys" />
             <p className="muted">Control your session from any application.</p>
           </div>
         </div>
@@ -183,7 +185,7 @@ export function Settings({
         <section className="panel">
           <h2>Floating overlay</h2>
           <p className="muted">Always on top, with room for your meeting.</p>
-          <OpacitySetting snapshot={snapshot} command={command} />
+          <OpacitySetting snapshot={snapshot} command={command} /><SettingStatus name="opacity" />
           <button
             className="full-width"
             disabled={!snapshot.ready}
@@ -205,10 +207,10 @@ export function Settings({
           <p className="muted">{snapshot.engine.message}</p>
           <div className="setting-readout">
             <span>Appearance</span>
-            <strong>Light</strong>
+            <select aria-label="Appearance" value={snapshot.runtimeSettings?.theme ?? 'light'} onChange={event => void command({ type: 'appearance', value: event.target.value as 'light'|'dark'|'system' })}><option value="light">Light</option><option value="dark">Dark</option><option value="system">System</option></select>
           </div>
           <div className="setting-readout">
-            <span>Processing</span>
+            <SettingStatus name="appearance" /><span>Processing</span>
             <strong>{snapshot.mode === 'demo' ? 'Written sample' : snapshot.mode === 'online' ? 'Deepgram online speech' : 'Offline speech'}</strong>
           </div>
           <p className="field-help">
@@ -216,6 +218,6 @@ export function Settings({
           </p>
         </section>
       </aside>
-    </div>{snapshot.mode !== 'demo' && <><AIProviderSettings /><PrivacyStatus snapshot={snapshot} command={command}/><NotesSettings /></>}</>
+    </div>{snapshot.mode !== 'demo' && <><AIProviderSettings /><PrivacyStatus snapshot={snapshot} command={command}/><RecordingFolder/><NotesSettings /></>}</>
   )
 }

@@ -67,9 +67,10 @@ describe('integrated Stitch UI', () => {
     const html = renderToStaticMarkup(
       createElement(Setup, { snapshot: snapshot(), command: vi.fn(), busy: false, error: '' })
     )
-    expect(html).toMatch(/type="submit" disabled=""/)
-    expect(html).toContain('Meeting-app mute does not mute Vinxa.')
-    expect(html).toContain('Nearby voices can be captured.')
+    expect(html).toMatch(/type="submit"[^>]*disabled=""/)
+    expect(html).not.toContain('Local processing')
+    expect(html).not.toContain('Cloud speech processing')
+    expect(html).toContain('Vinxa microphone mute is independent')
   })
 
   it('places pause gaps between the matching transcript entries and distinguishes provisional words', () => {

@@ -3,8 +3,9 @@ import { defaultHotkeys, hotkeysSchema, phase2CommandSchema } from './phase2'
 
 describe('Phase 2 boundary validation', () => {
   it('requires explicit consent and rejects undeclared command fields', () => {
-    const command = { type: 'confirm', config: { title: 'Demo', microphoneEnabled: true, systemAudioEnabled: false, microphoneDeviceId: null }, consent: true }
+    const command = { type: 'confirm', config: { title: 'Demo', microphoneEnabled: true, systemAudioEnabled: false, microphoneDeviceId: null }, consent: true, consentToken: '00000000-0000-4000-8000-000000000001' }
     expect(phase2CommandSchema.safeParse(command).success).toBe(true)
+    expect(phase2CommandSchema.safeParse({ ...command, consentToken: undefined }).success).toBe(false)
     expect(phase2CommandSchema.safeParse({ ...command, consent: false }).success).toBe(false)
     expect(phase2CommandSchema.safeParse({ ...command, bypassConsent: true }).success).toBe(false)
   })

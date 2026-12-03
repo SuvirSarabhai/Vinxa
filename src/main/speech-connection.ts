@@ -19,12 +19,16 @@ export class SpeechConnection {
   }
   key(): string {
     const stored = this.read().encryptedKey
-    if (!stored) throw new Error('Enter your Deepgram API key in Settings, save, and restart Vinxa.')
+    if (!stored) throw new Error('Enter and apply your Deepgram API key in Settings.')
     if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows secure key storage is unavailable.')
     try { return safeStorage.decryptString(Buffer.from(stored, 'base64')) }
     catch { throw new Error('Re-enter your Deepgram API key in Settings; it could not be decrypted.') }
   }
   save(input: unknown, activeMode: 'offline' | 'online') {
+    this.prepare(input).persist()
+    return this.view(activeMode)
+  }
+  prepare(input: unknown) {
     const update = speechConnectionUpdateSchema.parse(input)
     let encryptedKey = this.read().encryptedKey
     if (update.clearApiKey) encryptedKey = undefined
@@ -33,9 +37,11 @@ export class SpeechConnection {
       encryptedKey = safeStorage.encryptString(update.apiKey).toString('base64')
     }
     if (update.mode === 'online' && !encryptedKey) throw new Error('An API key is required for Online mode.')
-    const path = join(this.root, 'speech-connection.json')
-    writeFileSync(path + '.tmp', JSON.stringify({ mode: update.mode, encryptedKey }), { flush: true })
-    renameSync(path + '.tmp', path)
-    return this.view(activeMode)
+    return { mode: update.mode, key: () => encryptedKey ? safeStorage.decryptString(Buffer.from(encryptedKey, 'base64')) : undefined,
+      persist: () => {
+        const path = join(this.root, 'speech-connection.json')
+        writeFileSync(path + '.tmp', JSON.stringify({ mode: update.mode, encryptedKey }), { flush: true })
+        renameSync(path + '.tmp', path)
+      } }
   }
 }

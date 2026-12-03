@@ -15,6 +15,7 @@ export function withRecordingPriority(backend: RecordingBackend, notes: Pick<Mee
     get reserved(): boolean { return starting || release !== undefined },
     backend: {
       ...backend,
+      get mode() { return backend.mode },
       async start(...args: Parameters<RecordingBackend['start']>) {
         if (starting || release) throw new Error('A recording is already starting or active.')
         if (operationBusy()) throw new Error('Finish the current export, deletion, recovery or speaker operation before recording.')

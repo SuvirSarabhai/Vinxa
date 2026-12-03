@@ -19,6 +19,7 @@ def model_files(path):
 def test_selects_only_a_complete_explicit_converted_model(tmp_path):
     path = model_files(tmp_path / "model")
     assert selected_model("base.en", path) == path.resolve()
+    assert selected_model("large-v3", path) == path.resolve()
     (path / "tokenizer.json").unlink()
     with pytest.raises(ValueError, match="incomplete"):
         selected_model("base.en", path)
