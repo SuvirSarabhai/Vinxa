@@ -76,3 +76,50 @@ describe('generated claims are grounded in transcript evidence', () => {
     expect(result.actionItems).toMatchObject([{owner:'राहुल',due:'शुक्रवार'}])
   })
 })
+
+it('retains commitments, decisions and their own dates across ASR fragments',()=>{
+  const evidence=new Map([
+    ['1',segment('1','I have decided to prioritize integration testing and complete',0)],
+    ['2',segment('2','its testing by March 14. I will also improve',1200)],
+    ['3',segment('3','the release checklist by March 15.',2400)],
+    ['4',segment('4','We will conduct the final review in March 16.',3600)]
+  ])
+  const result=groundClaims({...base,
+    decisions:[{text:'Prioritize integration testing and complete testing by March 14',sourceId:'1',atMs:0}],
+    actionItems:[
+      {task:'Complete integration testing',owner:'Maya',due:'March 14',status:'pending',sourceId:'1'},
+      {task:'Improve the release checklist',owner:'Maya',due:'March 15',status:'pending',sourceId:'3'},
+      {task:'Conduct the final review',owner:null,due:'March 16',status:'pending',sourceId:'4'}
+    ]},evidence,[],{mic:'Maya',system:'Remote',speaker:'Maya'})
+  expect(result.decisions).toHaveLength(1)
+  expect(result.actionItems.map(a=>[a.owner,a.due])).toEqual([['Maya','March 14'],['Maya','March 15'],[null,'March 16']])
+  expect(result.actionItems[0].evidence_quote).toBe('I have decided to prioritize integration testing and complete its testing by March 14.')
+  expect(result.actionItems[1].evidence_quote).toBe('I will also improve the release checklist by March 15.')
+})
+
+it.each(['speaker','source','pause','unknown'] as const)('does not borrow a commitment across a %s boundary',boundary=>{
+  const first=segment('1','I will publish',0),second=segment('2','the release checklist by Friday.',1200)
+  if(boundary==='speaker')second.speakerId='other'
+  if(boundary==='source')second.source='system'
+  if(boundary==='pause'){second.startMs=10000;second.endMs=11000}
+  if(boundary==='unknown'){first.speakerId='unknown';second.speakerId='unknown'}
+  expect(groundClaims({...base,actionItems:[{task:'Publish the release checklist',owner:null,due:'Friday',status:'pending',sourceId:'2'}]},new Map([['1',first],['2',second]])).actionItems).toEqual([])
+})
+
+it('rejects a proposal or a different task deadline in the adjacent sentence',()=>{
+  const evidence=new Map([
+    ['1',segment('1','I will publish the checklist. Maybe we could redesign the dashboard.',0)],
+    ['2',segment('2','Maya will deploy the dashboard by Friday.',1200)]
+  ])
+  const result=groundClaims({...base,actionItems:[
+    {task:'Publish the checklist',owner:null,due:'Friday',status:'pending',sourceId:'1'},
+    {task:'Redesign the dashboard',owner:null,due:null,status:'pending',sourceId:'1'}
+  ]},evidence)
+  expect(result.actionItems).toHaveLength(1)
+  expect(result.actionItems[0].due).toBeNull()
+})
+
+it('rejects a negated first-person commitment',()=>{
+  const evidence=new Map([['1',segment('1','I have not decided to publish the checklist.',0)]])
+  expect(groundClaims({...base,actionItems:[{task:'Publish the checklist',owner:null,due:null,status:'pending',sourceId:'1'}]},evidence).actionItems).toEqual([])
+})

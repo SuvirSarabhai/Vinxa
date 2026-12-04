@@ -5,7 +5,12 @@ import { speechModelSize } from '../../../shared/model-sizes'
 import { speechModelCatalog } from '../../../shared/speech-model-catalog'
 import { ModelTooltip } from './ModelTooltip'
 
-const models = speechModelCatalog.filter(model => model.id !== 'large-v3')
+const models = [
+  ...speechModelCatalog,
+  { id: 'speaker-diarization', name: 'Speaker diarization',
+    description: 'Pyannote 3.0 segmentation + CAMPPlus · identifies multiple voices in saved audio locally',
+    guidance: 'Used automatically after recording to identify speakers in saved audio.' }
+] as const
 
 export function SpeechModelLibrary({ onModelsChange }: { onModelsChange(models: NonNullable<Phase5Result['speechModels']>): void }) {
   const [state, setState] = useState<Phase5Result | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState('')
@@ -33,7 +38,7 @@ export function SpeechModelLibrary({ onModelsChange }: { onModelsChange(models: 
   }
   return <section className="panel" aria-labelledby="speech-model-library-heading">
     <h2 id="speech-model-library-heading">Local model library</h2>
-    <p className="muted">Download once, then transcribe offline. Downloads connect to Hugging Face; no meeting audio or transcript is sent.</p>
+    <p className="muted">Download once, then transcribe offline. Downloads connect to Hugging Face or GitHub; no meeting audio or transcript is sent.</p>
     <div className="model-download-list">{models.map(model => {
       const installed = state?.speechModels?.some(item => item.id === model.id && item.installed)
       const current = state?.modelInstallation?.model === model.id ? state.modelInstallation : undefined
@@ -45,7 +50,7 @@ export function SpeechModelLibrary({ onModelsChange }: { onModelsChange(models: 
           : <button type="button" aria-label={'Download '+model.name} disabled={!state || busy || downloading} onClick={() => void run(model.id)}>{current?.status === 'failed' || current?.status === 'cancelled' ? 'Retry download' : 'Download'}</button>}
       </div>
     })}</div>
-    <p className="field-help">Downloading does not change your selected model. After installation, choose a model below and save. Cancelled downloads can reuse cached files on retry.</p>
+    <p className="field-help">Speaker diarization is used automatically after recording. Use Enhance Transcript with large-v3 for word-aligned speaker changes. Downloading does not change your selected speech model. After installation, choose a model below and save. Cancelled downloads can reuse cached files on retry.</p>
     {error && <p className="error" role="alert">{error}</p>}
   </section>
 }

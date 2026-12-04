@@ -41,7 +41,7 @@ def main():
     source = destination / 'source'
     (source / 'sidecar').mkdir(parents=True, exist_ok=True)
     repo = Path(__file__).resolve().parents[1]
-    for name in ['live_diarization.py','vad.py','network_policy.py']:
+    for name in ['live_diarization.py','diarize.py','vad.py','network_policy.py']:
         shutil.copy2(repo/'sidecar'/name, source/'sidecar'/name)
     (source/'sidecar/__init__.py').write_text('')
     spec = importlib.util.find_spec('faster_whisper')
@@ -54,6 +54,9 @@ def main():
     subprocess.run([config['python'], '-c', 'import sherpa_onnx,numpy,onnxruntime; from sidecar.live_diarization import local_scorer; local_scorer()'],
                    cwd=source, env=env, check=True)
     (destination / 'runtime.json').write_text(json.dumps(config, indent=2), encoding='utf8')
+    sys.path.insert(0, str(repo))
+    from sidecar.install_diarization import install as install_speakers
+    install_speakers(destination)
     print('Local CPU diarization installed. Existing transcription environment unchanged.')
 
 

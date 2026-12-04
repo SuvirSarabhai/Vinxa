@@ -13,6 +13,7 @@ import { WorkspaceService } from './workspace'
 import { wavHeader } from './audio/wav-writer'
 import { applyProfileReset,completeProfileReset } from './workspace-reset'
 import { deleteMeeting } from './delete-meeting'
+import { CloudSpeakerObserver } from './cloud-speaker-diagnostics'
 const stores:MeetingStore[]=[],folders:string[]=[]
 const config={title:'PRIVATE_TITLE_CANARY',microphoneEnabled:true,systemAudioEnabled:false,microphoneDeviceId:'PRIVATE_DEVICE_CANARY'}
 beforeEach(()=>{vi.clearAllMocks();native.confirm.mockResolvedValue({response:0});native.choose.mockResolvedValue({canceled:true,filePaths:[]})})
@@ -35,6 +36,17 @@ it('copies a safe diagnostics allowlist without transcript, title, device ID or 
   expect(copied).toContain('test-version')
   for(const value of ['PRIVATE_TITLE_CANARY','PRIVATE_TRANSCRIPT_CANARY','PRIVATE_DEVICE_CANARY','PRIVATE_KEY_CANARY'])expect(copied).not.toContain(value)
   expect(response.workspace?.totalMeetings).toBe(1)
+})
+it('includes validated speaker summaries while rejecting malformed private diagnostic rows', async () => {
+  const { store, id, service, snapshot } = fixture()
+  const observer = new CloudSpeakerObserver(randomUUID(), 'mic', false, 'wss://api.deepgram.com/v1/listen?language=multi&diarize_model=v1')
+  const insert = store.db.prepare("INSERT INTO postprocess_chunks VALUES(?,'cloud-speaker-diagnostics',?,?)")
+  insert.run(id, 'safe', JSON.stringify(observer.snapshot()))
+  insert.run(id, 'bad', JSON.stringify({ transcript: 'PRIVATE_TRANSCRIPT_CANARY' }))
+  await service.request({ action: 'copy-diagnostics' }, snapshot)
+  const copied = native.copy.mock.calls[0][0] as string
+  expect(JSON.parse(copied).cloudSpeakers).toHaveLength(1)
+  expect(copied).not.toContain('PRIVATE_TRANSCRIPT_CANARY')
 })
 it('requires a live preview and honors retention cancellation',async()=>{
   const {store,service,snapshot,id}=fixture()

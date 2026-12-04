@@ -1,9 +1,15 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { offlineRuntime } from './diarization/offline'
 import { app } from 'electron'
 import { installableSpeechModelSchema, type SpeechModelInstallation } from '../shared/phase5'
 import { installedSpeechModel, resolveSidecarRuntime } from './sidecar-manager'
+
+export function installedLibraryModel(model: string): boolean {
+  if(model!=='speaker-diarization')return !!installedSpeechModel(process.resourcesPath, model)
+  try{offlineRuntime(process.env.VINXA_SIDECAR_SOURCE || app.getAppPath(),process.resourcesPath);return true}catch{return false}
+}
 
 /** Owns one explicit acquisition worker; recording workers remain offline. */
 export class ModelInstaller {
@@ -14,11 +20,11 @@ export class ModelInstaller {
   start(input: unknown): void {
     const model = installableSpeechModelSchema.parse(input)
     if (this.child) throw new Error('Wait for the current model download to finish or cancel it.')
-    if (installedSpeechModel(process.resourcesPath, model)) {
+    if (installedLibraryModel(model)) {
       this.state = { model, status: 'installed', message: 'Model is already installed.' }; return
     }
     const runtime = resolveSidecarRuntime({ appPath: process.env.VINXA_SIDECAR_SOURCE || app.getAppPath(),
-      resourcesPath: process.resourcesPath, packaged: app.isPackaged && !process.env.VINXA_SIDECAR_SOURCE }, process.env.VINXA_SIDECAR_PYTHON, model)
+      resourcesPath: process.resourcesPath, packaged: app.isPackaged && !process.env.VINXA_SIDECAR_SOURCE }, process.env.VINXA_SIDECAR_PYTHON, model === 'speaker-diarization' ? 'base' : model)
     const child = spawn(runtime.command, runtime.args.map(arg => arg === 'sidecar.server' ? 'sidecar.entrypoint' : arg).concat('--install-model', model), {
       cwd: runtime.cwd, windowsHide: true, shell: false, stdio: ['ignore', 'pipe', 'ignore'],
       env: { ...process.env, ...runtime.env, HF_HUB_OFFLINE: '0', TRANSFORMERS_OFFLINE: '0', HF_HUB_DISABLE_TELEMETRY: '1',
@@ -51,7 +57,7 @@ export class ModelInstaller {
       child.once('error', () => { this.state = { model, status: 'failed', message: 'The model installer could not start. Check the local speech runtime.' } })
       child.once('close', code => {
         clearTimeout(timer); this.child = undefined
-        if (this.state?.status === 'downloading') this.state = code === 0 && installedSpeechModel(process.resourcesPath, model)
+        if (this.state?.status === 'downloading') this.state = code === 0 && installedLibraryModel(model)
           ? { model, status: 'installed', message: 'Model installed. Select it and save your speech configuration.' }
           : { model, status: 'failed', message: 'Download failed. Check internet access and available storage, then retry.' }
         resolve()

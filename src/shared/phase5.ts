@@ -4,7 +4,7 @@ import { workspaceRequestSchema, workspaceViewSchema } from './workspace'
 import { salesforceConfigSchema, salesforceViewSchema, salesforceRecordId } from './salesforce'
 
 export const phase5Channel = 'phase5:request'
-export const installableSpeechModelSchema = z.enum(['tiny.en', 'base.en', 'base', 'small', 'medium'])
+export const installableSpeechModelSchema = z.enum(['tiny.en', 'base.en', 'base', 'small', 'medium', 'large-v3', 'speaker-diarization'])
 export const speechModelInstallationSchema = z.object({ model: installableSpeechModelSchema,
   status: z.enum(['downloading', 'installed', 'failed', 'cancelled']), message: z.string() }).strict()
 export type SpeechModelInstallation = z.infer<typeof speechModelInstallationSchema>
@@ -60,7 +60,7 @@ export const phase5ResultSchema = z.object({
   detecting: z.boolean().optional(), encryption: z.string().optional(),
   crm: z.array(z.object({ recordId: z.string(), endpoint: z.string(), status: z.string(), sentAt: z.number().nullable() })).optional(),
   speech: speechTuningSchema.optional(),
-  speechModels:z.array(z.object({id:speechTuningSchema.shape.model,installed:z.boolean()})).optional(),
+  speechModels:z.array(z.object({id:installableSpeechModelSchema,installed:z.boolean()})).optional(),
   speechConnection: speechConnectionViewSchema.optional(),
   speechRuntime: z.object({
     twoStage: z.boolean().optional(),

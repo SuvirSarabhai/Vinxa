@@ -26,8 +26,8 @@ def parent_closed():
 
 def enhance(request, model_factory=None, progress=lambda *_: None):
     model_name = request['model']
-    if model_name not in (('tiny.en', 'base.en', 'base', 'small', 'medium', 'large-v3') if request.get('importAudio') else ('small.en', 'small')):
-        raise ValueError('Enhancement requires small.en or small')
+    if model_name not in (('tiny.en', 'base.en', 'base', 'small', 'medium', 'large-v3') if request.get('importAudio') else ('small.en', 'small', 'large-v3')):
+        raise ValueError('Enhancement requires small.en, small or large-v3')
     if not request.get('inputs') or set(request['inputs']) - {'mic', 'system'}:
         raise ValueError('Invalid saved audio sources')
     if model_factory is None:
@@ -46,7 +46,7 @@ def enhance(request, model_factory=None, progress=lambda *_: None):
     output = []
     completed = 0
     for source, path in request['inputs'].items():
-        options = dict(language='en' if model_name.endswith('.en') else request.get('language'), word_timestamps=True, beam_size=3)
+        options = dict(language='en' if model_name.endswith('.en') else request.get('language'), word_timestamps=True, beam_size=5)
         if request.get('hotwords'):
             options['hotwords'] = request['hotwords']
         from contextlib import ExitStack

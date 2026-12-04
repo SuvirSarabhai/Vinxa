@@ -31,12 +31,9 @@
 .app-shell .sidebar-toggle { margin-left:auto; padding:2px; min-height:28px; width:28px; border:0; background:transparent; color:var(--muted); }
 .app-shell .sidebar-record { background:var(--primary); color:var(--primary-ink); min-height:38px; flex-shrink:0; font-weight:600; }
 .app-shell .app-sidebar :is(button,summary):focus-visible { outline:2px solid var(--focus); outline-offset:2px; }
-.recent-meetings { min-width:0; display:flex; flex-direction:column; gap:2px; }
-.recent-meetings h2 { font-size:10px; text-transform:uppercase; letter-spacing:1px; font-weight:600; color:var(--muted); padding:4px 12px 8px; }
-.recent-meetings button { display:block; max-width:100%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; text-align:left; border:0; background:transparent; font-size:12px; font-weight:400; padding:8px 12px; min-height:32px; color:var(--muted); }
 .app-shell.is-sidebar-collapsed { grid-template-columns:64px minmax(0,1fr); }
 .app-shell.is-sidebar-collapsed .app-sidebar { padding:16px 8px; }
-.app-shell.is-sidebar-collapsed .app-sidebar :is(.brand strong,.brand-mark,.sidebar-label,.sidebar-mode,.sidebar-footer,.recent-meetings,.sidebar-record span) { display:none; }
+.app-shell.is-sidebar-collapsed .app-sidebar :is(.brand strong,.brand-mark,.sidebar-label,.sidebar-mode,.sidebar-footer,.sidebar-record span) { display:none; }
 .app-shell.is-sidebar-collapsed .app-sidebar .brand { padding:0; justify-content:center; }
 .app-shell.is-sidebar-collapsed .sidebar-toggle { margin:0; }
 .app-shell.is-sidebar-collapsed .sidebar-nav button { justify-content:center; }
@@ -177,7 +174,7 @@
 @media (max-width:800px) {
   .app-shell { grid-template-columns:64px minmax(0,1fr); }
   .app-shell .app-sidebar { padding:16px 8px; }
-  .app-shell .app-sidebar :is(.brand strong,.sidebar-label,.sidebar-mode,.sidebar-footer,.recent-meetings,.sidebar-record span,.sidebar-toggle) { display:none; }
+  .app-shell .app-sidebar :is(.brand strong,.sidebar-label,.sidebar-mode,.sidebar-footer,.sidebar-record span,.sidebar-toggle) { display:none; }
   .app-shell .brand { padding:0; }
   .app-shell.is-sidebar-collapsed .app-sidebar .brand .brand-mark { display:inline-flex; }
   .app-shell .sidebar-nav button { justify-content:center; }

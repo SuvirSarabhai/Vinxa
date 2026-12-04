@@ -27,7 +27,7 @@ async function main() {
     const nav = page.getByRole('navigation', { name: 'Main navigation', exact: true })
     await nav.waitFor()
     await page.locator('.home-session').waitFor()
-    assert.equal(await page.getByRole('region', { name: 'Recent meetings', exact: true }).count(), 0)
+    assert.equal(await page.getByRole('navigation', { name: 'Recent meetings', exact: true }).count(), 0)
     await page.evaluate(() => document.fonts.ready)
     const geometry = () => page.evaluate(async () => {
       // Wait for finite color transitions while leaving loading spinners alone.
@@ -107,7 +107,7 @@ async function main() {
       assert.deepEqual(current, dark, name + ' changed dark navigation')
     }
     await page.screenshot({ path: join(artifacts, 'dark-shell.png') })
-    checks.push('Library navigation, meeting detail shell, collapse persistence and dark theme')
+    checks.push('No Recent meetings sidebar section; meeting library navigation, detail shell, collapse persistence and dark theme')
     assert.deepEqual(errors, [])
     writeFileSync(join(artifacts, 'report.json'), JSON.stringify({ passed: true, checks, errors }, null, 2))
     console.log(checks.map(check => 'PASS: ' + check).join('\n'))

@@ -18,6 +18,7 @@ import { requestProfileReset } from './workspace-reset'
 import { NotesSettingsStore } from './insights/settings'
 import { AIProcessingOrchestrator } from './insights/ai-orchestrator'
 import { existsSync } from 'node:fs'
+import { cloudSpeakerDiagnosticsSchema } from '../shared/cloud-speaker-diagnostics'
 
 async function size(path:string,skipped:{links:number}):Promise<number>{
   let info
@@ -103,7 +104,10 @@ export class WorkspaceService {
       microphoneSelected:snapshot.config.microphoneDeviceId?'selected device (identifier omitted)':'default',
       microphoneEnabled:snapshot.config.microphoneEnabled,systemAudioEnabled:snapshot.config.systemAudioEnabled,
       registeredShortcuts:snapshot.activeHotkeys,shortcutErrors:snapshot.hotkeyErrors.length,localDiarizationReady:diarization.ready,
-      storage:{audioBytes,databaseBytes,modelBytes,backupBytes},notesJobs:this.notes.isRunning()?1:0}
+      storage:{audioBytes,databaseBytes,modelBytes,backupBytes},notesJobs:this.notes.isRunning()?1:0,
+      cloudSpeakers:(this.store.db.prepare("SELECT value FROM postprocess_chunks WHERE stage='cloud-speaker-diagnostics' ORDER BY rowid DESC LIMIT 6").all() as {value:string}[]).flatMap(row=>{
+        try{const result=cloudSpeakerDiagnosticsSchema.safeParse(JSON.parse(row.value));return result.success?[result.data]:[]}catch{return []}
+      })}
     return {...stats,version:app.getVersion(),storage,
       retentionDays:Number(this.store.setting('retention-days')??0),retentionError:this.store.setting('retention-error')||undefined,diarization,diagnostics:JSON.stringify(report,null,2),
       readiness:{freeBytes,speechReady:snapshot.engine.ready,shortcutsReady:snapshot.activeHotkeys.length>=3&&snapshot.hotkeyErrors.length===0,notesVerified:provider.profiles[provider.provider].connected,notesEnabled:this.store.setting('notes-enabled')!=='false',onboardingComplete:this.store.setting('onboarding-complete')==='true',micTestPassed:testPassed('mic'),systemTestPassed:testPassed('system')}}

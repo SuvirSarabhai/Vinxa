@@ -1,10 +1,9 @@
 import { SpeechConnection } from '../speech-connection'
-import { ModelInstaller } from '../model-installer'
+import { ModelInstaller, installedLibraryModel } from '../model-installer'
 import { dialog, ipcMain, Notification, safeStorage, shell } from 'electron'
 import type { BrowserWindow } from 'electron'
 import { z } from 'zod'
-import { phase5Channel, phase5RequestSchema, phase5ResultSchema, speechTuningSchema } from '../../shared/phase5'
-import { installedSpeechModel } from '../sidecar-manager'
+import { installableSpeechModelSchema, phase5Channel, phase5RequestSchema, phase5ResultSchema } from '../../shared/phase5'
 import type { Phase5Result } from '../../shared/phase5'
 import type { MeetingStore } from '../db/repository'
 import type { SessionController } from '../session-controller'
@@ -65,7 +64,7 @@ export function installPhase5(options: {
         modelInstaller.start(command.model)
         return { message: 'Model installation requested.', modelInstallation: modelInstaller.view() }
       case 'speech-model-status': return { message: '', modelInstallation: modelInstaller.view(),
-        speechModels: speechTuningSchema.shape.model.options.map(id => ({ id, installed: !!installedSpeechModel(process.resourcesPath, id) })) }
+        speechModels: installableSpeechModelSchema.options.map(id => ({ id, installed: installedLibraryModel(id) })) }
       case 'speech-model-cancel':
         await modelInstaller.cancel(); return { message: 'Download cancellation finished.', modelInstallation: modelInstaller.view() }
       case 'onboarding-status':return {message:'Onboarding availability loaded.',onboardingSuggested:!process.env.VINXA_SMOKE_USER_DATA&&store.setting('onboarding-complete')!=='true'&&store.setting('first-run-complete')!=='true'}
@@ -91,7 +90,7 @@ export function installPhase5(options: {
         meetings: store.list().meetings.map(({ id, title }) => ({ id, title })), detecting: store.setting('meeting-detection') === 'true',
         encryption: await encryptionStatus(store.userData), speech: speechTuning(store.userData),
           speechRuntime: getAppSpeech()?.configuration,
-          speechModels:speechTuningSchema.shape.model.options.map(id=>({id,installed:!!installedSpeechModel(process.resourcesPath,id)})),
+          speechModels:installableSpeechModelSchema.options.map(id=>({id,installed:installedLibraryModel(id)})),
         speechConnection: new SpeechConnection(store.userData).view(controller.snapshot().mode === 'online' ? 'online' : 'offline') }
       case 'bookmark': bookmark(); return { message: 'Bookmark saved.' }
       case 'detail': return { message: '', bookmarks: bookmarks(store, command.id),

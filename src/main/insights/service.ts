@@ -7,7 +7,7 @@ import { transcriptPrompt, consolidationPrompt } from './prompts'
 import { ProviderUnavailable } from './http'
 import { InvalidProviderResponse } from './http'
 import { z, ZodError } from 'zod'
-import { groundClaims } from './grounding'
+import { groundClaims, claimContexts } from './grounding'
 import { discussionNotes } from '../../shared/notes-format'
 import type { IntelligenceSection } from '../../shared/intelligence'
 import { createHash } from 'node:crypto'
@@ -24,6 +24,7 @@ export async function generateNotes(provider: NotesProvider, transcript: Transcr
     signal?.throwIfAborted()
     // Short references keep prompts small even when stored segment IDs are UUIDs.
     const segments = new Map(transcript.map((segment, index) => [String(index + 1), segment]))
+    const evidenceContexts = claimContexts(segments)
     // Remote adapters use a bounded working budget; local context is explicitly
     // configured by the adapter. Count UTF-8 bytes as an upper bound on tokens.
     const contextTokens = provider.contextTokens ?? 32768
@@ -59,7 +60,7 @@ export async function generateNotes(provider: NotesProvider, transcript: Transcr
     async function validated(prompt: string, phase: string, allowed: Set<string>, requiredNotes: TopicNote[] = []): Promise<CitedNotes> {
       if (!allowed.size) throw new Error(phase + ': no supporting evidence is available for this notes request.')
       const allowedSourceIds = [...allowed]
-      const key = createHash('sha256').update(JSON.stringify([2, provider.name, provider.model, transcript,
+      const key = createHash('sha256').update(JSON.stringify([4, provider.name, provider.model, transcript,
         speakerNames, language, section, recordRules, prompt, allowedSourceIds, requiredNotes])).digest('hex')
       const cached = citedNotesSchema.safeParse(checkpoint?.get(key))
       if (cached.success && sourceIds(cached.data).every(id => allowed.has(id))) {
@@ -123,7 +124,7 @@ export async function generateNotes(provider: NotesProvider, transcript: Transcr
           if (invalid) throw new Error(invalid.path + ': reference is outside this request. Select an ID from ALLOWED_REFERENCE_IDS_JSON.')
           for (const claim of [...value.decisions,...value.actionItems]) {
             const evidence=segments.get(claim.sourceId)!.text
-            if (claim.evidence_quote && !evidence.includes(claim.evidence_quote)) throw new Error('evidence_quote must appear verbatim in its cited transcript segment.')
+            if (claim.evidence_quote && ![evidence,...evidenceContexts(claim.sourceId)].some(text=>text.includes(claim.evidence_quote!))) throw new Error('evidence_quote must appear verbatim in its cited transcript segment or contiguous same-speaker sentence.')
             // Older cached/provider responses used only sourceId. Retain their
             // exact supporting utterance as evidence; never invent a quotation.
             claim.evidence_quote ??= evidence

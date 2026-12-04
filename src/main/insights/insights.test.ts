@@ -36,8 +36,12 @@ describe('notes providers (mock HTTP)', () => {
     const body = JSON.parse(String(fetcher.mock.calls.at(-1)![1]!.body))
     expect(body.format.type).toBe('object')
     expect(body.stream).toBe(false)
+    expect(body.messages[0].content).toContain('SUMMARY: The summary field must contain the report itself')
+    expect(body.messages[0].content).toContain('Do not omit an action because its owner or deadline is unknown')
     expect(body.options.num_predict).toBe(4096)
     expect(body.format.properties.decisions.items.required).not.toContain('atMs')
+    expect(body.format.properties.decisions.items.properties).not.toHaveProperty('evidence_quote')
+    expect(body.format.properties.actionItems.items.properties).not.toHaveProperty('evidence_quote')
     expect(fetcher.mock.calls.every(call => String(call[0]).startsWith('http://127.0.0.1:11434/'))).toBe(true)
   })
   it('reports unavailable service and missing local model without cloud fallback', async () => {
@@ -106,7 +110,7 @@ describe('notes pipeline (mock model)', () => {
     expect(result.insights).toEqual({summary:'The plan was approved for review.',decisions:[],actionItems:[]})
     expect(result.sources?.summary).toBe(segment.id)
     expect(Object.keys(model.generate.mock.calls[0][0].responseSchema!.properties as Record<string,unknown>)).toEqual(['summary','summarySourceId'])
-    expect(model.generate.mock.calls[0][0].prompt).toContain('complete descriptive meeting report')
+    expect(model.generate.mock.calls[0][0].prompt).toContain('complete report, never just its title')
   })
   it('generates only detailed discussion notes without requesting decisions or actions',async()=>{
     const transcript=[{...segment,text:'The plan has two unresolved API issues. We approved the plan. I will review the plan.'}]
@@ -321,4 +325,34 @@ describe('notes pipeline (mock model)', () => {
     expect(result.insights?.notes?.[0].bullets.map(b=>b.text)).toEqual(['The plan was approved.','The plan will be reviewed.'])
     expect(model.generate).toHaveBeenCalledTimes(3)
   })
+})
+
+it('validates a cloud quotation spanning fragments and retains the original source ID',async()=>{
+  const transcript=[{...segment,id:'first',text:'I have decided to complete the integration',startMs:0,endMs:1000},
+    {...segment,id:'second',text:'testing by Friday.',startMs:1200,endMs:2200}]
+  const response={actionItems:[{task:'Complete integration testing',owner:null,due:'Friday',status:'pending',sourceId:'1',
+    evidence_quote:'I have decided to complete the integration testing by Friday.'}]}
+  const model=provider(JSON.stringify(response));model.name='openai'
+  const result=await generateNotes(model,transcript,6000,undefined,'en',undefined,'actions')
+  expect(result.status).toBe('completed')
+  expect(result.insights?.actionItems).toHaveLength(1)
+  expect(result.sources?.actions).toEqual(['first'])
+  expect(result.sources?.actionQuotes).toEqual([response.actionItems[0].evidence_quote])
+})
+
+it('adapts Ollama topic paragraphs into the shared summary without losing other sections',async()=>{
+  const fetcher=fetchJson({models:[{name:'local:latest'}]})
+  fetcher.mockResolvedValueOnce(Response.json({models:[{name:'local:latest'}]}))
+  fetcher.mockResolvedValueOnce(Response.json({done:true,message:{content:JSON.stringify({...insights,summary:[
+    {heading:'Release progress',paragraphs:['The API is ready, while integration testing remains incomplete.','The release depends on resolving the test failures.']},
+    {heading:'Customer rollout',paragraphs:['The team approved a phased rollout after testing.']}
+  ]})}}))
+  const result=await new OllamaNotesProvider('local',1000,fetcher).generate({prompt:'evidence',allowedSourceIds:['1']})
+  const sent=JSON.parse(String(fetcher.mock.calls.at(-1)![1]!.body))
+  expect(sent.format.properties.summary.type).toBe('array')
+  expect(sent.format.properties.summary.items.required).toEqual(['heading','paragraphs'])
+  const saved=JSON.parse(result.content)
+  expect(saved.summary).toBe('## Release progress\n\nThe API is ready, while integration testing remains incomplete.\n\nThe release depends on resolving the test failures.\n\n## Customer rollout\n\nThe team approved a phased rollout after testing.')
+  expect(saved.actionItems).toEqual(insights.actionItems)
+  expect(saved.summarySourceId).toBe('1')
 })

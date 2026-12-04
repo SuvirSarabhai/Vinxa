@@ -25,8 +25,8 @@ def main():
             audio = np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2").astype(np.float32) / 32768
         config = so.OfflineSpeakerDiarizationConfig(
             segmentation=so.OfflineSpeakerSegmentationModelConfig(
-                pyannote=so.OfflineSpeakerSegmentationPyannoteModelConfig(model=str(segmentation))),
-            embedding=so.SpeakerEmbeddingExtractorConfig(model=str(embedding)),
+                pyannote=so.OfflineSpeakerSegmentationPyannoteModelConfig(model=str(segmentation)), num_threads=2, provider='cpu'),
+            embedding=so.SpeakerEmbeddingExtractorConfig(model=str(embedding), num_threads=2, provider='cpu'),
             clustering=so.FastClusteringConfig(num_clusters=-1, threshold=0.5),
             min_duration_on=0.3, min_duration_off=0.5,
         )
@@ -39,6 +39,21 @@ def main():
         result = [{"startMs": round(t.start * 1000), "endMs": round(t.end * 1000), "speaker": int(t.speaker)} for t in turns]
         if len(result) > 20000:
             raise ValueError("Too many turns")
+        if os.environ.get('VINXA_DIARIZATION_CENTROIDS') == '1':
+            from sidecar.live_diarization import Embeddings
+            embed = Embeddings(embedding)
+            # Clean, long turns stabilize identities across reruns. Cluster IDs
+            # themselves are per recording and are never treated as identities.
+            for speaker in sorted({t['speaker'] for t in result}):
+                candidates = [t for t in result if t['speaker'] == speaker and t['endMs']-t['startMs'] >= 1500
+                              and not any(o['speaker'] != speaker and o['startMs'] < t['endMs'] and o['endMs'] > t['startMs'] for o in result)]
+                vectors = [embed(audio[t['startMs']*16:min(t['endMs']*16, t['startMs']*16+160000)])
+                           for t in sorted(candidates, key=lambda t: t['endMs']-t['startMs'], reverse=True)[:5]]
+                if vectors:
+                    vector = np.mean(vectors, axis=0)
+                    norm = np.linalg.norm(vector)
+                    if norm > 1e-8:
+                        next(t for t in result if t['speaker'] == speaker)['embedding'] = (vector / norm).tolist()
         print(json.dumps(result, separators=(",", ":")), flush=True)
         return 0
     except Exception:

@@ -69,7 +69,7 @@ export const settingsUpdateSchema = notesSettingsSchema.extend({
 export const meetingCommandSchema = z.discriminatedUnion('type', [
   z.object({type:z.literal('cancel-notes'),id:meetingIdSchema}).strict(),
   z.object({ type: z.literal('diarization'), id: meetingIdSchema, command: speakerCommandSchema }).strict(),
-  z.object({type:z.literal('enhancement'),id:meetingIdSchema,action:z.enum(['start','cancel','select']),versionId:z.string().uuid().optional()}).strict(),
+  z.object({type:z.literal('enhancement'),id:meetingIdSchema,action:z.enum(['start','cancel','select']),model:z.enum(['small','large-v3']).optional(),versionId:z.string().uuid().optional()}).strict(),
   z.object({ type: z.literal('refinement'), id: meetingIdSchema, action: z.enum(['start', 'retry', 'use-live', 'apply-reviewed']) }).strict(),
   z.object({ type: z.literal('rename'), id: meetingIdSchema, title }).strict(),
   z.object({ type: z.literal('speaker'), id: meetingIdSchema, source: audioSourceSchema, speakerId: z.string().min(1).max(200).optional(), name: title }).strict(),

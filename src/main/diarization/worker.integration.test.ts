@@ -49,7 +49,7 @@ it.skipIf(process.env.RUN_DIARIZATION_SMOKE!=='1')('replays real PCM through the
   }finally{await worker.close()}
 },60000)
 
-it.skipIf(process.env.RUN_DIARIZATION_SMOKE!=='1')('refines saved audio with the live engine, preserves corrections and supports undo',async()=>{
+it.skipIf(process.env.RUN_DIARIZATION_SMOKE!=='1')('refines saved audio with full-recording segmentation, preserves corrections and supports undo',async()=>{
   const folder=mkdtempSync(join(tmpdir(),'vinxa-refine-')),store=new MeetingStore(folder),id=randomUUID()
   try{
     store.create(id,{title:'Refinement',microphoneEnabled:false,systemAudioEnabled:true,microphoneDeviceId:null},0)

@@ -43,7 +43,7 @@ def test_invalid_model_timestamps_are_reported_without_clamping_or_emitting_them
              SimpleNamespace(text='not finite', start=float('nan'), end=1000))
     result = refine_prepared(SimpleNamespace(transcribe_samples=lambda *a, **k: WordInference(words, 0.1)), prepared)
     assert result['timestampRejectedWords'] == 3 and result['status'] == 'needs_review'
-    assert result['segments'] == [{'text': 'good', 'start_ms': 10, 'end_ms': 100}]
+    assert result['segments'] == [{'text': 'good', 'start_ms': 10, 'end_ms': 100, 'words': [{'text': 'good', 'start_ms': 10, 'end_ms': 100}]}]
 
 
 def test_unexpected_scripts_and_repetition_are_flagged_without_silent_text_rewriting():

@@ -27,6 +27,13 @@ export class MeetingNotesService {
     private readonly providerFactory?: () => NotesProvider,
     private readonly refinement?: { ensure(id: string, signal: AbortSignal): Promise<void> }) {}
   generate(id: string, options: RegenerationOptions = {}): Promise<void> {
+    return this.schedule(id, options, false)
+  }
+  /** Automatic jobs save each section independently and resume only missing work. */
+  generateAutomatic(id: string): Promise<void> {
+    return this.schedule(id, {}, true)
+  }
+  private schedule(id: string, options: RegenerationOptions, automatic: boolean): Promise<void> {
     if (this.closing) return Promise.resolve()
     if(this.store.setting('notes-enabled')==='false'&&!this.store.db.prepare("SELECT 1 FROM meeting_refinements WHERE meetingId=? AND status IN ('pending','running') UNION ALL SELECT 1 FROM postprocess_stages WHERE meetingId=? AND status IN ('pending','running')").get(id,id)){
       if(!this.store.get(id).insights)this.store.notesStatus(id,'pending','Transcription-only mode. Configure and save AI Provider to enable notes.')
@@ -42,11 +49,33 @@ export class MeetingNotesService {
     this.controllers.set(id, controller)
     const operation = this.tail.catch(() => undefined).then(async () => {
       if (controller.signal.aborted) { this.deferForRecording(id); return }
-      await this.run(id, controller.signal, options)
+      if (automatic) await this.runAutomatic(id, controller.signal)
+      else await this.run(id, controller.signal, options)
     }).finally(() => { this.running.delete(id); this.controllers.delete(id) })
     this.tail = operation
     this.running.set(id, operation)
     return operation
+  }
+  private async runAutomatic(id: string, signal: AbortSignal): Promise<void> {
+    // Decisions/actions first let Notes exclude already extracted outcomes.
+    // A completed empty section counts as processed; never invent an outcome.
+    const sections = ['summary', 'decisions', 'actions', 'notes'] as const
+    for (const section of sections) {
+      signal.throwIfAborted()
+      if (this.store.db.prepare('SELECT 1 FROM insight_meta WHERE meetingId=? AND section=?').get(id, section)) continue
+      await this.run(id, signal, { section })
+      if (signal.aborted) return
+      if (!this.store.db.prepare('SELECT 1 FROM insight_meta WHERE meetingId=? AND section=?').get(id, section)) {
+        const progress = this.store.db.prepare('SELECT stage FROM meeting_progress WHERE meetingId=?').get(id) as {stage:string}|undefined
+        const meeting = this.store.meeting(id)
+        this.store.notesStatus(id, progress?.stage === 'paused' ? 'pending' : 'failed',
+          `Automatic ${section} generation has not finished. ${meeting.notesMessage ?? ''}`)
+        this.changed()
+        return
+      }
+    }
+    this.store.notesStatus(id, 'completed', 'Summary, notes, decisions and actions processed automatically. Sections without supporting evidence remain empty.')
+    this.progress(id, {stage:'completed',completed:4,total:4,message:'Summary, notes, decisions and actions are ready.'})
   }
   runBackground<T>(operation: (signal: AbortSignal) => Promise<T>): Promise<T> {
     if (this.closing || this.recordingReservations) return Promise.reject(new Error('Stop recording before using Ask Vinxa.'))
