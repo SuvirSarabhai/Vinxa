@@ -1,4 +1,5 @@
 import { browserTab } from './audio/browser-tab'
+import { installLocalTeam } from './local-team'
 import { enableMicrophoneDiscovery } from './audio/microphone-discovery'
 import { openTabBrowser } from './audio/tab-browser'
 import { tabBrowserSchema } from '../shared/meeting-audio'
@@ -96,6 +97,7 @@ export function installPhase2(
   const routing = new SwitchableBackend(backend)
   const meetings = store ? installMeetings(library, routing, store, id => controller.forgetDeletedMeeting(id)) : undefined
   const controller: SessionController = new SessionController(meetings?.backend ?? routing, record => saveConsent(userData,record))
+  const disposeLocalTeam = installLocalTeam(library, userData, controller, store)
   const consentPrompt = new RecordingConsentPrompt(controller, async config => {
     if (!setup || setup.isDestroyed()) return false
     const sources = [config.microphoneEnabled && 'microphone', config.systemAudioEnabled &&
@@ -520,6 +522,7 @@ export function installPhase2(
     if (pendingPublish) clearImmediate(pendingPublish)
     dragOrigin = undefined
     unsubscribe()
+    disposeLocalTeam()
     unsubscribeEngine?.()
     unsubscribeMeetingAudio()
     unsubscribeMicrophone()

@@ -1,5 +1,4 @@
-import { DemoWorkspace, DemoBell, DemoPreferences } from './ui/action-demo/Workspace'
-import { useActionDemo } from './ui/action-demo/model'
+import { LocalTeam, useLocalTeam } from './ui/LocalTeam'
 import { settingsTabs } from './ui/settings-navigation'
 import { LoadingSpinner, useModuleLoading } from './ui/Loading'
 import { Help } from './ui/Help'
@@ -201,7 +200,7 @@ export function Phase2App() {
   const { snapshot, command, busy, error } = useSession()
   useModuleLoading(!snapshot && !error, 'Preparing your workspace…')
   const [navigation, dispatchNavigation] = useReducer(workspaceNavigation, initialNavigation)
-  const demoWorkspace = useActionDemo()
+  const localTeam = useLocalTeam()
   const { view, settingsTab, passage } = navigation.current
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [transcriptReset, setTranscriptReset] = useState<{sessionId:string|null; ids:Set<string>; pauses:number}|null>(null)
@@ -326,7 +325,7 @@ export function Phase2App() {
                   : 'A home for your meeting memory.'}
             </p>
           </div>
-          {(view==='actions'||view==='teams')&&<div className="demo-header-tools"><span className="demo-pill">Demo data</span><DemoBell demo={demoWorkspace} go={navigate}/></div>}
+          <button onClick={()=>navigate('actions')}>{localTeam.view?.user?.name??'Sign in / sign up'} · {localTeam.view?.suggestions.length??0} suggestions · {localTeam.view?.notices.filter(notice=>!notice.read).length??0} unread</button>
           {view === 'dashboard' && (
             <span className="privacy-tag">
               <Icon name="shield" />
@@ -349,10 +348,10 @@ export function Phase2App() {
             resetTranscript={()=>setTranscriptReset({sessionId:snapshot.sessionId,ids:new Set(snapshot.segments.map(segment=>segment.id)),pauses:snapshot.pauses.length})}
             openMeeting={id=>dispatchNavigation({type:'go',location:{view:'library',passage:{meetingId:id,title:'',category:'Title',targetId:id,text:'',snippet:'',segmentId:null,source:null,speaker:null,atMs:null}}})}
             />
-        ) : view==='actions'||view==='teams' ? <DemoWorkspace key={view} page={view} demo={demoWorkspace} subpage={navigation.current.subpage??''} openSubpage={subpage=>dispatchNavigation({type:'go',location:{subpage}})}/> : view === 'help' ? (
+        ) : view==='actions'||view==='teams' ? <LocalTeam model={localTeam}/> : view === 'help' ? (
           <Help onNavigate={navigate} snapshot={snapshot} />
         ) : view === 'settings' ? (
-          <Settings notifications={<DemoPreferences demo={demoWorkspace}/>} snapshot={snapshot} command={command} busy={busy} tab={settingsTab} onTabChange={tab=>dispatchNavigation({type:'go',location:{settingsTab:tab}})} />
+          <Settings notifications={<p>Local task assignments and status updates appear in Actions → Notifications. Sign in to see your notifications.</p>} snapshot={snapshot} command={command} busy={busy} tab={settingsTab} onTabChange={tab=>dispatchNavigation({type:'go',location:{settingsTab:tab}})} />
         ) : view === 'tools' ? (
           <Phase5Tools embedded demo={snapshot.mode === 'demo'} snapshot={snapshot} />
         ) : view === 'ask' ? null : (

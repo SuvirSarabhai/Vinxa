@@ -1,5 +1,7 @@
 import { audioImportChannel,audioImportCommandSchema,audioImportViewSchema } from '../shared/audio-import'
 import { contextBridge, ipcRenderer } from 'electron'
+import { localTeamChannel, localTeamCommand } from '../shared/local-team'
+contextBridge.exposeInMainWorld('vinxaLocalTeam', { command: (input:unknown) => ipcRenderer.invoke(localTeamChannel, localTeamCommand.parse(input)) })
 import type { CaptureBridge, DesktopApi } from '../shared/contracts'
 import { createPhase2Api } from './phase2'
 import { createMeetingsApi } from './meetings'
