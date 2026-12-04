@@ -14,6 +14,7 @@ import { SessionController } from '../session-controller'
 import type { BackendEvents, RecordingBackend } from '../../shared/phase2'
 import type { Evidence, AudioWindow } from './worker'
 import type { SpeakerTurn } from '../../shared/diarization'
+import { CloudSpeakerObserver } from '../cloud-speaker-diagnostics'
 
 const folders:string[]=[],stores:MeetingStore[]=[]
 const vector=(axis:number)=>Array.from({length:32},(_,i)=>i===axis?1:0)
@@ -21,6 +22,25 @@ const config={title:'Speaker test',microphoneEnabled:true,systemAudioEnabled:tru
 afterEach(()=>{for(const s of stores.splice(0))if(s.db.open)s.close();for(const f of folders.splice(0))rmSync(f,{recursive:true,force:true})})
 function fixture(){const folder=mkdtempSync(join(tmpdir(),'vinxa-speakers-'));folders.push(folder);const store=new MeetingStore(folder);stores.push(store);const id=randomUUID();store.create(id,config,0);const data=new DiarizationStore(store,id);data.start('shared');return {store,id,data,folder}}
 function segment(id:string,key='segment',source:'mic'|'system'='system',startMs=0,endMs=2000){return {id:key,meetingId:id,source,speakerId:'provider-123',text:'Friday शुक्रवार unchanged',startMs,endMs,isFinal:true}}
+
+it('persists bounded cloud diagnostics with the meeting and flushes the final connection state', async () => {
+  const { store, id } = fixture()
+  const observer = new CloudSpeakerObserver(randomUUID(), 'mic', false, 'wss://api.deepgram.com/v1/listen?language=multi&diarize_model=v1')
+  let callbacks: BackendEvents
+  const backend: RecordingBackend = { mode: 'online', start: async (_config, _id, events) => {
+    callbacks = events
+    observer.state('open'); events.cloudSpeakerDiagnostics?.(observer.snapshot())
+  }, pause: async () => {}, resume: async () => {}, stop: async () => {
+    observer.state('closed'); callbacks.cloudSpeakerDiagnostics?.(observer.snapshot())
+  } }
+  const wrapped = withDiarization(backend, store, () => {}, '', vi.fn())
+  await wrapped.backend.start({ ...config, microphoneMode: 'shared' }, id,
+    { transcript: vi.fn(), notice: vi.fn(), levels: vi.fn(), failure: vi.fn() })
+  await wrapped.backend.stop()
+  const rows = store.db.prepare("SELECT value FROM postprocess_chunks WHERE meetingId=? AND stage='cloud-speaker-diagnostics'").all(id) as { value: string }[]
+  expect(rows).toHaveLength(1)
+  expect(JSON.parse(rows[0].value)).toMatchObject({ state: 'closed', source: 'mic', personalMic: false })
+})
 
 it('keeps cloud speaker identities editable in the saved transcript without starting native diarization',async()=>{
   const {store,id}=fixture(),factory=vi.fn(),speakerAssignments=vi.fn()

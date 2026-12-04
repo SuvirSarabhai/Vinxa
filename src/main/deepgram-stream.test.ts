@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { DeepgramStream, deepgramUrl } from './deepgram-stream'
 import type { AudioFrameMetadata, TranscriptSegment } from '../shared/contracts'
 import { VinxaMicrophone } from './audio/microphone-state'
+import { cloudSpeakerDiagnosticsSchema } from '../shared/cloud-speaker-diagnostics'
 
 class Socket extends EventTarget {
   readyState = 0
@@ -27,6 +28,57 @@ function result(final: boolean) {
     { word: 'Hello', start: 0, end: .1, speaker: 0 }, { word: 'Navya', start: .1, end: .2, speaker: 1 }
   ] }] } }
 }
+it('compares raw cloud speaker IDs with emitted IDs and retains only allowed metadata', async () => {
+  const diagnostics = vi.fn(), target = fixture({ source: 'mic', diagnostics })
+  const opening = target.stream.open(); target.socket.opened(); await opening
+  target.stream.send(new Uint8Array(6400), frame(0))
+  const response = { ...result(true), metadata: {
+    diarize_info: { arch: 'v1', model_uuid: '00000000-0000-4000-8000-000000000001', private: 'metadata-private-marker' },
+    model_info: { ignored: { name: 'nova-3', extra: 'metadata-private-marker' } },
+    private: 'metadata-private-marker'
+  } }
+  target.socket.message(response)
+  const report = target.stream.diagnostics()
+  expect(cloudSpeakerDiagnosticsSchema.safeParse(report).success).toBe(true)
+  expect(report).toMatchObject({ source: 'mic', personalMic: false, language: 'multi', requestedDiarizer: 'v1',
+    providerFinalSpeakerIds: [0, 1], emittedFinalSpeakerIds: ['0', '1'], emittedFinalSegments: 2,
+    diarizer: { arch: 'v1', modelUuid: '00000000-0000-4000-8000-000000000001' }, modelNames: ['nova-3'] })
+  expect(report.recentResults[0]).toMatchObject({ words: 2, speakers: [0, 1], final: true })
+  expect(JSON.stringify(report)).not.toMatch(/Hello|Navya|private-key|metadata-private-marker|keyterm|api\.deepgram/)
+  expect(diagnostics).toHaveBeenCalled()
+  target.stream.abort()
+})
+it('records a changed final speaker response even when the client ignores that duplicate result', async () => {
+  const target = fixture()
+  const opening = target.stream.open(); target.socket.opened(); await opening
+  target.stream.send(new Uint8Array(6400), frame(0))
+  const first = result(true)
+  first.channel.alternatives[0].words.forEach(word => { word.speaker = 0 })
+  target.socket.message(first); target.socket.message(result(true))
+  expect(target.transcript.filter(segment => segment.isFinal && segment.text)).toHaveLength(1)
+  expect(target.stream.diagnostics()).toMatchObject({ providerFinalSpeakerIds: [0, 1], emittedFinalSpeakerIds: ['0'],
+    duplicateFinalResults: 1, revisedFinalSpeakerResults: 1, finalWords: 2 })
+  target.stream.abort()
+})
+it('distinguishes the intentional personal-microphone override and survives a broken diagnostics sink', async () => {
+  const target = fixture({ source: 'mic', personalMic: true, diagnostics: () => { throw Error('sink unavailable') } })
+  const opening = target.stream.open(); target.socket.opened(); await opening
+  target.stream.send(new Uint8Array(6400), frame(0)); target.socket.message(result(true))
+  expect(target.stream.diagnostics()).toMatchObject({ personalMic: true, providerFinalSpeakerIds: [0, 1], emittedFinalSpeakerIds: ['you'] })
+  expect(target.transcript.at(-1)).toMatchObject({ text: 'Hello Navya', speakerId: 'you' })
+  expect(target.failure).not.toHaveBeenCalled(); target.stream.abort()
+})
+it('captures final stream metadata and bounds the content-free result history', async () => {
+  const target = fixture()
+  const opening = target.stream.open(); target.socket.opened(); await opening
+  target.stream.send(new Uint8Array(6400), frame(0))
+  for (let index = 0; index < 100; index++) target.socket.message(result(false))
+  const closing = target.stream.close()
+  target.socket.message({ type: 'Metadata', diarize_info: { arch: 'v1' }, model_info: { model: { name: 'nova-3' } } })
+  target.socket.closed(); await closing
+  expect(target.stream.diagnostics()).toMatchObject({ state: 'closed', diarizer: { arch: 'v1' }, providerInterimResults: 100 })
+  expect(target.stream.diagnostics().recentResults).toHaveLength(32)
+})
 it('keeps absent cloud speaker labels unknown and reports missing diarization once',async()=>{
   const socket=new Socket(),notice=vi.fn(),segments:TranscriptSegment[]=[]
   const stream=new DeepgramStream({source:'system',meetingId:'meeting',personalMic:false,url:deepgramUrl('en',''),key:'fixture',createSocket:()=>socket as unknown as WebSocket,transcript:segment=>segments.push(segment),failure:vi.fn(),notice})

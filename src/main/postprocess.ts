@@ -1,6 +1,7 @@
 import type { MeetingStore } from './db/repository'
 import { DiarizationStore } from './diarization/store'
 import { refineSpeakers } from './diarization/refine'
+import { alignRefinedTranscript } from './diarization/aligned-transcript'
 
 /** Called inside the notes service's recording-priority reservation. */
 export async function finishSpeakers(store: MeetingStore, id: string, root: string, signal: AbortSignal,
@@ -20,6 +21,7 @@ export async function finishSpeakers(store: MeetingStore, id: string, root: stri
   changed()
   try {
     await refineSpeakers(store, id, root, signal, true)
+    alignRefinedTranscript(store, id)
   } catch (error) {
     const message = signal.aborted ? 'Speaker refinement paused; completed windows are retained.' :
       'Speaker refinement unavailable or failed. Notes can use source labels. Use Refine speakers to retry after checking the local runtime.'

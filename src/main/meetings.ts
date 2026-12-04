@@ -5,6 +5,7 @@ import { managedFiles } from './managed-files'
 import { ipcMain, safeStorage, dialog, app, shell } from 'electron'
 import { withDiarization } from './diarization/backend'
 import { DiarizationStore } from './diarization/store'
+import { segmentationModel } from './diarization/offline'
 import { refineSpeakers } from './diarization/refine'
 import type { BrowserWindow, IpcMainInvokeEvent } from 'electron'
 import { ipcChannels } from '../shared/ipc-channels'
@@ -94,14 +95,20 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
     await refinement.ensure(id, signal)
     await finishSpeakers(store, id, sourceRoot, signal, changed)
   } })
-  const enhancement=new MeetingEnhancement(store,runEnhancementWorker,operation=>notes.runBackground(operation),changed)
+  const enhancement=new MeetingEnhancement(store,runEnhancementWorker,operation=>notes.runBackground(operation),changed,async(id,signal)=>{
+    const root=process.env.VINXA_SIDECAR_SOURCE || app.getAppPath()
+    const data=new DiarizationStore(store,id)
+    if(segmentationModel(root,process.resourcesPath)&&data.view().microphoneMode&&
+      (store.meeting(id).systemAudioPath||data.view().microphoneMode==='shared'))await refineSpeakers(store,id,root,signal,true)
+  })
   enhancement.recover()
   const storage=new RecordingStorage(store,changed)
   const disk=new DiskSpace(()=>storage.root,changed)
   const operations=new Set<string>()
   const pendingOperations=new Set<Promise<unknown>>()
   const diarization=withDiarization(recording,store,changed,sourceRoot,undefined,()=>recording.mode === 'online' || (getAppSpeech()?.configuration.twoStage ?? false))
-  const persisted=withMeetingPersistence(diarization.backend, store, notes, changed, storage.spool.bind(storage), id => {
+  const automaticNotes = { generate: (id:string) => notes.generateAutomatic(id), isRunning: () => notes.isRunning() }
+  const persisted=withMeetingPersistence(diarization.backend, store, automaticNotes, changed, storage.spool.bind(storage), id => {
     const speech = getAppSpeech()
     if (recording.mode !== 'online' && speech?.configuration.twoStage) {
       refinement.register(id, {
@@ -117,7 +124,7 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
     setImmediate(() => { if (!disposed) void queue.tick().catch(() => undefined) })
   })
   const backend = disk.wrap(priority.backend)
-  const queue=new NotesQueue(store,notes,changed,()=>!operations.size&&!priority.reserved&&!disposed&&
+  const queue=new NotesQueue(store,automaticNotes,changed,()=>!operations.size&&!priority.reserved&&!disposed&&
     (!getAppSpeech() || getAppSpeech()!.manager.ready || getAppSpeech()!.backgroundWorkAllowed))
   queue.start()
   void disk.check(2)
@@ -248,19 +255,18 @@ export function installMeetings(window: BrowserWindow, recording: RecordingBacke
       selectTranscript(store,command.id,command.versionId);changed();return store.get(command.id)
     }
     const state=enhancementState(store,command.id);if(!state.canStart)throw new Error(state.reason)
-    const meeting=store.meeting(command.id),language=enhancementLanguage(store,command.id)
-    const estimate=Math.max(1,Math.ceil(meeting.duration/60000*2*(Number(Boolean(meeting.microphoneAudioPath))+Number(Boolean(meeting.systemAudioPath)))))
+    const language=enhancementLanguage(store,command.id)
     const choice=await dialog.showMessageBox(window,{type:'question',title:'Enhance Transcript',message:language?'Enhance this saved transcript?':'Which language was spoken in this meeting?',
-      detail:'The original transcript and current insights will be kept. English uses Whisper small.en; multilingual and Hindi-English use Whisper small. Audio stays local. Estimated time: about '+estimate+' minutes (CPU estimate; not benchmarked on this computer).',
+      detail:'The original transcript and current insights will be kept. '+(command.model==='large-v3'?'Whisper large-v3 provides higher accuracy and can take substantially longer on CPU.':'Whisper Small provides faster saved-audio transcription.')+' Installed speaker models analyze the full recording before words are assigned to speakers. Audio stays local. Accuracy depends on recording quality.',
       buttons:language?['Cancel','Enhance Transcript']:['Cancel','English only','Multilingual / Hindi-English'],defaultId:0,cancelId:0,noLink:true})
     if(choice.response===0)return store.get(command.id)
-    const model=language==='en'||(!language&&choice.response===1)?'small.en':'small'
+    const model=command.model ?? (language==='en'||(!language&&choice.response===1)?'small.en':'small')
     enhancement.start(command.id,model,async()=>{
       if(disposed)return
       const answer=await dialog.showMessageBox(window,{type:'warning',title:'Enhanced transcript ready',message:'Would you like to regenerate Summary, Notes, Decisions and Actions using the enhanced transcript?',
         detail:'This replaces current generated text, including manual edits. Previous content stays until generation succeeds. The global AI provider will be used.',buttons:['Keep current insights','Regenerate all'],defaultId:0,cancelId:0,noLink:true})
       if(answer.response===1&&!disposed)void notes.generate(command.id,{section:'all',replaceEdits:true}).catch(()=>{})
-    })
+    },language==='en'||(!language&&choice.response===1)?'en':null)
     return store.get(command.id)
   })
   const commands = { diarization: ipcChannels.diarizationCommand, rename: ipcChannels.meetingsRename, speaker: ipcChannels.speakerRename,

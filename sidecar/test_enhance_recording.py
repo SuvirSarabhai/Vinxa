@@ -6,7 +6,8 @@ import pytest
 from sidecar.enhance_recording import enhance
 
 
-def test_cpu_offline_sources_words_and_audio_seconds(tmp_path):
+@pytest.mark.parametrize('model_name', ['small.en', 'large-v3'])
+def test_cpu_offline_sources_words_and_audio_seconds(tmp_path, model_name):
     inputs = {}
     for source in ('mic', 'system'):
         path = tmp_path / (source + '.wav')
@@ -25,18 +26,18 @@ def test_cpu_offline_sources_words_and_audio_seconds(tmp_path):
             return iter([SimpleNamespace(start=.1, end=.8, text=' Saved words', words=[
                 SimpleNamespace(word=' Saved', start=.1, end=.4),
                 SimpleNamespace(word=' words', start=.4, end=.8)])]), None
-    result = enhance(dict(model='small.en', modelPath='installed-model', inputs=inputs), Model,
+    result = enhance(dict(model=model_name, modelPath='installed-model', inputs=inputs), Model,
                      lambda processed, total: events.append((processed, total)))
-    assert result['model'] == 'small.en'
+    assert result['model'] == model_name
     assert {s['source'] for s in result['segments']} == {'mic', 'system'}
-    assert all(call[1]['language'] == 'en' and call[1]['word_timestamps'] for call in calls)
+    assert all(call[1]['language'] == ('en' if model_name.endswith('.en') else None) and call[1]['word_timestamps'] for call in calls)
     assert result['segments'][0]['words'][0]['startMs'] == 100
     assert events[-1] == (2, 2)
     assert events == sorted(events)
 
 
 def test_no_model_substitution_or_download():
-    with pytest.raises(ValueError, match='small.en or small'):
+    with pytest.raises(ValueError, match='small.en, small or large-v3'):
         enhance(dict(model='base.en', inputs={}))
 
 

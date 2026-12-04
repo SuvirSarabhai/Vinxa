@@ -1,14 +1,40 @@
-import { open, stat } from 'node:fs/promises'
-import { createHash } from 'node:crypto'
+import { ensureOriginal } from '../db/transcript-versions'
+import { stat } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
 import { managedFiles } from '../managed-files'
 import { assertMeetingIdle } from '../delete-meeting'
 import type { MeetingStore } from '../db/repository'
 import type { SpeakerTurn } from '../../shared/diarization'
 import { DiarizationStore } from './store'
-import { unknown } from './registry'
-import { diarizationRuntime, DiarizationWorker, evidenceSchema, type AudioWindow, type Evidence } from './worker'
+import { cosine, type SpeakerRegistry } from './registry'
+import { offlineRuntime, offlineTurnsSchema, runOfflineDiarization, type OfflineTurn } from './offline'
 
-/** Saved PCM is read in 2s copies, through the exact live engine, CPU only. */
+
+/** Match recording-level clusters to existing names without collapsing distinct voices. */
+export function clusterTurns(registry: SpeakerRegistry, source: 'mic'|'system', turns: OfflineTurn[]): SpeakerTurn[] {
+  const used = new Set<string>(), mapping = new Map<number, string>()
+  for (const turn of [...turns].sort((a,b) => a.startMs-b.startMs)) {
+    if (mapping.has(turn.speaker)) continue
+    const vector = turns.find(t => t.speaker === turn.speaker && t.embedding)?.embedding ?? []
+    const ranked = registry.speakers.filter(s => s.source === source && (!used.has(s.mergedInto ?? s.id) || s.mergedInto))
+      .map(s => ({s, score: cosine(s.centroid, vector)})).sort((a,b) => b.score-a.score)
+    const first = ranked[0]
+    let speakerId: string
+    if (first && first.score >= .75 && first.score-(ranked[1]?.score ?? -1) >= .1) {
+      speakerId = first.s.mergedInto ?? first.s.id
+    } else {
+      speakerId = 'spk-'+randomUUID()
+      registry.speakers.push({id:speakerId,displayName:'Speaker '+(registry.speakers.length+1),source,
+        status:'confirmed',centroid:vector,observations:1,mergedInto:null})
+    }
+    mapping.set(turn.speaker,speakerId);used.add(speakerId)
+  }
+  return turns.map(t => ({source,startMs:t.startMs,endMs:t.endMs,speakerId:mapping.get(t.speaker)!,
+    // Coverage evidence, not a calibrated probability of a correct identity.
+    confidence:.8,status:'confirmed'}))
+}
+
+/** Full-recording segmentation and clustering, independent of live capture. */
 export async function refineSpeakers(store:MeetingStore,id:string,root:string,signal?:AbortSignal, background=false):Promise<number> {
   signal?.throwIfAborted()
   if (!background) assertMeetingIdle(store,id)
@@ -26,76 +52,42 @@ export async function refineSpeakers(store:MeetingStore,id:string,root:string,si
   const cloudEnd=(source:'mic'|'system')=>cloudEnds[source]
   const manualTurns=store.db.prepare("SELECT source,startMs,endMs,speakerId,confidence,status FROM speaker_turns WHERE meetingId=? AND status='manual'").all(id) as SpeakerTurn[]
   turns.push(...cloudTurns,...manualTurns)
-  let pending:((e:Evidence)=>void)|undefined, reject:((e:Error)=>void)|undefined, failure:string|undefined
-  // Resolve the runtime before constructing the worker so unavailable setups
-  // fail immediately without leaving a pending inference promise.
-  const runtime=diarizationRuntime(root,process.resourcesPath)
-  const modelIdentity = await Promise.all([runtime.env.VINXA_LIVE_DIARIZATION_MODEL, runtime.env.VINXA_LIVE_DIARIZATION_VAD].map(async path => {
-    if (!path) return null
-    const info = await stat(path)
-    return [path, info.size, info.mtimeMs]
+  const runtime=offlineRuntime(root,process.resourcesPath)
+  const modelIdentity=await Promise.all([runtime.env.VINXA_DIARIZATION_SEGMENTATION!,runtime.env.VINXA_DIARIZATION_EMBEDDING!].map(async path=>{
+    const info=await stat(path);return [path,info.size,info.mtimeMs]
   }))
-  const worker=new DiarizationWorker(()=>runtime,(_window,e)=>{pending?.(e);pending=undefined;reject=undefined},message=>{
-    if(/unavailable|stopped|behind/.test(message)){failure=message;reject?.(new Error(message))}
-  },Number.POSITIVE_INFINITY)
-  async function analyze(window:AudioWindow):Promise<Evidence> {
+  for(const [source,path] of sources){
     signal?.throwIfAborted()
-    if(failure)throw new Error(failure)
-    return new Promise((resolve,rejectPromise)=>{
-      const abort=()=>reject?.(new Error('Speaker refinement cancelled.'))
-      const cleanup=()=>{clearTimeout(timer);signal?.removeEventListener('abort',abort)}
-      const timer=setTimeout(()=>{cleanup();rejectPromise(new Error('Speaker refinement timed out.'))},20000)
-      pending=e=>{cleanup();resolve(e)};reject=e=>{cleanup();rejectPromise(e)}
-      signal?.addEventListener('abort',abort,{once:true})
-      worker.offer(window)
-    })
+    const info=await stat(path)
+    const key=createHash('sha256').update(JSON.stringify(['full-recording-v1',source,path,info.size,info.mtimeMs,modelIdentity])).digest('hex')
+    const saved=store.db.prepare("SELECT value FROM postprocess_chunks WHERE meetingId=? AND stage='speakers' AND key=?").get(id,key) as {value:string}|undefined
+    const cached=offlineTurnsSchema.safeParse(saved?JSON.parse(saved.value):undefined)
+    const output=cached.success?cached.data:await runOfflineDiarization(runtime,path,signal)
+    signal?.throwIfAborted()
+    if(!cached.success)store.db.prepare("INSERT OR REPLACE INTO postprocess_chunks VALUES(?,'speakers',?,?)").run(id,key,JSON.stringify(output))
+    const remaining=output.filter(t=>t.endMs>cloudEnd(source)).map(t=>({...t,startMs:Math.max(t.startMs,cloudEnd(source))}))
+    turns.push(...clusterTurns(registry,source,remaining))
   }
-  try{
-    for(const [source,path] of sources){
-      const file=await open(path,'r')
-      try{
-        const header=Buffer.alloc(44);await file.read(header,0,44,0)
-        if(header.toString('ascii',0,4)!=='RIFF'||header.toString('ascii',8,12)!=='WAVE'||header.toString('ascii',12,16)!=='fmt '||header.readUInt32LE(16)!==16||header.readUInt16LE(20)!==1||header.readUInt16LE(22)!==1||header.readUInt32LE(24)!==16000||header.readUInt16LE(34)!==16||header.toString('ascii',36,40)!=='data')throw new Error('Refinement expects Vinxa mono 16 kHz PCM WAV.')
-        const bytes=header.readUInt32LE(40)
-        if(bytes>16000*2*3600)throw new Error('Refinement is limited to one hour per source; live labels remain available.')
-        for(let offset=0;offset<bytes;offset+=64000){
-          if((offset+Math.min(64000,bytes-offset))/32<=cloudEnd(source))continue
-          const pcm=Buffer.alloc(Math.min(64000,bytes-offset));const {bytesRead}=await file.read(pcm,0,pcm.length,44+offset)
-          if(bytesRead!==pcm.length)throw new Error('Saved WAV is incomplete.')
-          const key=createHash('sha256').update(JSON.stringify([1,source,offset,modelIdentity])).update(pcm).digest('hex')
-          const saved=store.db.prepare("SELECT value FROM postprocess_chunks WHERE meetingId=? AND stage='speakers' AND key=?").get(id,key) as {value:string}|undefined
-          const cached=evidenceSchema.safeParse(saved ? JSON.parse(saved.value) : undefined)
-          const e=cached.success ? cached.data : await analyze({source,startSample:offset/2,pcm,queuedAt:performance.now()})
-          signal?.throwIfAborted()
-          if(!cached.success)store.db.prepare("INSERT OR REPLACE INTO postprocess_chunks VALUES(?,'speakers',?,?)").run(id,key,JSON.stringify(e))
-          const attribution=e.embedding?registry.assign(e.embedding,source,e.speechMs):{...unknown}
-          for(const [a,b] of e.spans)if(b>a&&b<=pcm.length/2){
-            const startMs=Math.max(cloudEnd(source),Math.floor((offset/2+a)/16)),endMs=Math.floor((offset/2+b)/16)
-            if(endMs>startMs)turns.push({...attribution,source,startMs,endMs})
-          }
-          if(turns.length>20000)throw new Error('Too many speech boundaries; live labels retained.')
-        }
-      }finally{await file.close()}
+  const db=store.db
+  signal?.throwIfAborted()
+  let changes=0
+  db.transaction(()=>{
+    ensureOriginal(store,id)
+    const selectedVersionId=(db.prepare('SELECT versionId FROM transcript_selection WHERE meetingId=?').get(id) as {versionId:string}).versionId
+    const assignments=db.prepare('SELECT segmentId,speakerId,confidence,status FROM speaker_assignments WHERE meetingId=?').all(id)
+    const priorTurns=db.prepare('SELECT * FROM speaker_turns WHERE meetingId=?').all(id)
+    const snapshot={speakers:data.registry().speakers,assignments,turns:priorTurns,refinement:true,selectedVersionId}
+    db.prepare('INSERT INTO speaker_edits(meetingId,snapshot) VALUES (?,?)').run(id,JSON.stringify(snapshot))
+    db.prepare('DELETE FROM speaker_edits WHERE meetingId=? AND id NOT IN (SELECT id FROM speaker_edits WHERE meetingId=? ORDER BY id DESC LIMIT 10)').run(id,id)
+    db.prepare('DELETE FROM speaker_turns WHERE meetingId=?').run(id)
+    data.evidence(turns,registry)
+    for(const segment of store.originalTranscript(id)){
+      const before=view.assignments[segment.id]?.speakerId
+      if(data.assign(segment).speakerId!==before)changes++
     }
-    const db=store.db
-    signal?.throwIfAborted()
-    let changes=0
-    db.transaction(()=>{
-      const assignments=db.prepare('SELECT segmentId,speakerId,confidence,status FROM speaker_assignments WHERE meetingId=?').all(id)
-      const priorTurns=db.prepare('SELECT * FROM speaker_turns WHERE meetingId=?').all(id)
-      const snapshot={speakers:data.registry().speakers,assignments,turns:priorTurns,refinement:true}
-      db.prepare('INSERT INTO speaker_edits(meetingId,snapshot) VALUES (?,?)').run(id,JSON.stringify(snapshot))
-      db.prepare('DELETE FROM speaker_edits WHERE meetingId=? AND id NOT IN (SELECT id FROM speaker_edits WHERE meetingId=? ORDER BY id DESC LIMIT 10)').run(id,id)
-      db.prepare('DELETE FROM speaker_turns WHERE meetingId=?').run(id)
-      data.evidence(turns,registry)
-      for(const segment of store.transcript(id)){
-        const before=view.assignments[segment.id]?.speakerId
-        if(data.assign(segment).speakerId!==before)changes++
-      }
-      data.message(`Refined ${changes} speaker assignments. Review Transcript; Undo restores the previous labels. Manual corrections and names were retained.`)
-      if(background)store.db.prepare("UPDATE postprocess_stages SET status='completed',message='Speaker refinement completed.' WHERE meetingId=? AND stage='speakers'").run(id)
-      store.db.prepare("DELETE FROM postprocess_chunks WHERE meetingId=? AND stage='speakers'").run(id)
-    })()
-    return changes
-  }finally{await worker.close()}
+    data.message(`Refined ${changes} speaker assignments. Review Transcript; Undo restores the previous labels. Full-recording speaker analysis completed. Manual corrections and matched names were retained. Use Enhance Transcript to split words at speaker changes.`)
+    if(background)store.db.prepare("UPDATE postprocess_stages SET status='completed',message='Speaker refinement completed.' WHERE meetingId=? AND stage='speakers'").run(id)
+    store.db.prepare("DELETE FROM postprocess_chunks WHERE meetingId=? AND stage='speakers'").run(id)
+  })()
+  return changes
 }

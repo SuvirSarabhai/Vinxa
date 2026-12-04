@@ -30,6 +30,11 @@ export class NotesQueue {
  private async process():Promise<void>{
   if(this.closed||!this.canRun()||this.notes.isRunning())return
   if(this.store.db.prepare("SELECT 1 FROM meetings WHERE recordingStatus IN ('recording','paused','stopping','processing')").get())return
+  // A manual section request can finish while an automatic job is queued.
+  // It must not make the remaining sections disappear from that job.
+  this.store.db.prepare(`UPDATE meetings SET notesStatus='pending',notesMessage='Completing remaining meeting sections automatically.'
+   WHERE notesStatus='completed' AND recordingStatus='completed' AND id IN (SELECT meetingId FROM notes_queue)
+   AND (SELECT COUNT(*) FROM insight_meta WHERE meetingId=meetings.id AND section IN ('summary','notes','decisions','actions'))<4`).run()
   this.store.db.prepare("INSERT OR IGNORE INTO notes_queue(meetingId) SELECT id FROM meetings WHERE recordingStatus='completed' AND notesStatus='pending' AND id NOT IN (SELECT meetingId FROM deletion_jobs)").run()
   const rows=this.store.db.prepare("SELECT q.meetingId,q.attempts FROM notes_queue q JOIN meetings m ON m.id=q.meetingId WHERE m.recordingStatus='completed' AND m.notesStatus='pending' AND q.nextAt<=? AND (?=1 OR EXISTS(SELECT 1 FROM meeting_refinements r WHERE r.meetingId=m.id AND r.status IN ('pending','running')) OR EXISTS(SELECT 1 FROM postprocess_stages p WHERE p.meetingId=m.id AND p.status IN ('pending','running'))) AND m.id NOT IN (SELECT meetingId FROM deletion_jobs) ORDER BY m.startedAt DESC,q.nextAt,m.id LIMIT 1").all(this.now(),this.store.setting('notes-enabled')==='false'?0:1) as {meetingId:string;attempts:number}[]
   for(const row of rows){

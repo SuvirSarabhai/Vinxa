@@ -72,7 +72,7 @@ export class DiarizationStore {
       if(command.action==='undo'){
         const edit=db.prepare('SELECT id,snapshot FROM speaker_edits WHERE meetingId=? ORDER BY id DESC LIMIT 1').get(this.id) as {id:number;snapshot:string}|undefined
         if(!edit)return
-        const snapshot=JSON.parse(edit.snapshot) as {speakers:Speaker[];assignments:(Attribution&{segmentId:string})[];turns:({id:number}&SpeakerTurn)[];refinement?:boolean;operation?:SpeakerCommand}
+        const snapshot=JSON.parse(edit.snapshot) as {speakers:Speaker[];assignments:(Attribution&{segmentId:string})[];turns:({id:number}&SpeakerTurn)[];refinement?:boolean;selectedVersionId?:string;operation?:SpeakerCommand}
         // Restore metadata only. Audio and recognized text are never part of undo.
         const operation=snapshot.operation
         if(operation?.action==='rename'){
@@ -90,6 +90,7 @@ export class DiarizationStore {
         for(const s of snapshot.speakers)db.prepare('UPDATE voice_speakers SET displayName=?,mergedInto=? WHERE meetingId=? AND id=?').run(s.displayName,s.mergedInto,this.id,s.id)
         for(const a of snapshot.assignments)db.prepare('UPDATE speaker_assignments SET speakerId=?,confidence=?,status=? WHERE meetingId=? AND segmentId=?').run(a.speakerId,a.confidence,a.status,this.id,a.segmentId)
         if(snapshot.refinement){
+          if(snapshot.selectedVersionId)db.prepare('UPDATE transcript_selection SET versionId=? WHERE meetingId=?').run(snapshot.selectedVersionId,this.id)
           db.prepare('DELETE FROM voice_speakers WHERE meetingId=?').run(this.id)
           this.saveRegistry(new SpeakerRegistry(snapshot.speakers))
           db.prepare('DELETE FROM speaker_turns WHERE meetingId=?').run(this.id)

@@ -12,7 +12,7 @@ export function SpeakerManagement({detail,command,busy}:{detail:MeetingDetail;co
   return <section className="speaker-management" aria-label="Speaker management">
     <h3>Meeting speakers</h3>
     {detail.diarization?.message && <p className="muted" role="status">{detail.diarization.message}</p>}
-    <p className="muted">Tentative labels need more speech. Short, mixed or uncertain speech stays Unknown. Corrections change labels only.</p>
+    <p className="muted">Saved audio uses full-recording speaker analysis when the Speaker diarization model is installed. Live labels are provisional. Tentative labels need more speech. Short, mixed or uncertain speech stays Unknown. Corrections change labels only.</p>
     {!speakers.length && <p>No individual speakers identified yet.</p>}
     {speakers.map(s=><div key={s.id} className="speaker-controls">
       <form className="meeting-edit" onSubmit={e=>{e.preventDefault();send({action:'rename',speakerId:s.id,name:names[s.id]??s.displayName})}}>

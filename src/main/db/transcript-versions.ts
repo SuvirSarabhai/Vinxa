@@ -32,12 +32,11 @@ export function enhancementState(store:MeetingStore,id:string) {
     {id:string;kind:'original'|'enhanced';model:string;status:'processing'|'completed'|'failed'|'cancelled';createdAt:number;updatedAt:number;processedSeconds:number;totalSeconds:number;error:string|null;sourceUnknown:number}[]).map(v=>({...v,sourceUnknown:Boolean(v.sourceUnknown)}))
   const selected=store.db.prepare('SELECT versionId FROM transcript_selection WHERE meetingId=?').get(id) as {versionId:string}|undefined
   const paths=[meeting.microphoneAudioPath,meeting.systemAudioPath].filter((p):p is string=>Boolean(p))
-  const language=enhancementLanguage(store,id),model=language==='en'?'small.en':'small'
-  const installed=language?installedSpeechModel(process.resourcesPath ?? '',model):installedSpeechModel(process.resourcesPath ?? '','small')||installedSpeechModel(process.resourcesPath ?? '','small.en')
+  const installed=['small','small.en','large-v3'].some(model=>installedSpeechModel(process.resourcesPath ?? '',model))
   const reason=store.db.prepare("SELECT 1 FROM meetings WHERE recordingStatus IN ('recording','paused','stopping','processing')").get()?'Finish recording before enhancing a transcript.':
     versions.some(v=>v.status==='processing')?'Transcript enhancement is already running.':
     !paths.length||paths.some(p=>!existsSync(p))?'audio file not found':
-    !installed?'Required model '+(language?model:'small.en (English) or small (multilingual)')+' is not installed. Install the corresponding Systran faster-whisper model in the existing Vinxa local model cache. Models are never downloaded automatically.':''
+    !installed?'Required model is not installed. Download Small or Whisper large-v3 in Settings → Local model library.':''
   return {selectedVersionId:selected?.versionId ?? null,versions,canStart:!reason,reason}
 }
 export function selectTranscript(store:MeetingStore,id:string,versionId:string):void {
@@ -45,9 +44,9 @@ export function selectTranscript(store:MeetingStore,id:string,versionId:string):
   store.db.prepare('INSERT INTO transcript_selection VALUES (?,?) ON CONFLICT(meetingId) DO UPDATE SET versionId=excluded.versionId').run(id,versionId)
 }
 export function reconciliationIntervals(store:MeetingStore,id:string,original:TranscriptSegment[]):TranscriptSegment[] {
-  const turns=store.db.prepare('SELECT source,speakerId,startMs,endMs FROM speaker_turns WHERE meetingId=?').all(id) as Pick<TranscriptSegment,'source'|'speakerId'|'startMs'|'endMs'>[]
+  const turns=store.db.prepare('SELECT source,speakerId,startMs,endMs,status FROM speaker_turns WHERE meetingId=?').all(id) as (Pick<TranscriptSegment,'source'|'speakerId'|'startMs'|'endMs'>&{status:string})[]
   const corrected=new Set((store.db.prepare("SELECT segmentId FROM speaker_assignments WHERE meetingId=? AND status='manual'").all(id) as {segmentId:string}[]).map(row=>row.segmentId))
-  const manual=original.filter(s=>corrected.has(s.id)),output:TranscriptSegment[]=[]
+  const manual=[...original.filter(s=>corrected.has(s.id)),...turns.filter(t=>t.status==='manual').map((t,i)=>({...t,id:'manual-turn-'+i,meetingId:id,text:'',isFinal:true}))],output:TranscriptSegment[]=[]
   for(const source of ['mic','system'] as const){
     const candidates=turns.filter(t=>t.source===source)
     if(!candidates.length){output.push(...original.filter(s=>s.source===source));continue}
