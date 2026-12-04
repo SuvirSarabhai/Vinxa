@@ -51,7 +51,8 @@ function Overlay({
   const dragHandlers = useOverlayDrag(true)
   const duration = useDuration(snapshot)
   return (
-    <main className={`overlay-shell ${snapshot.collapsed ? 'is-collapsed' : ''}`} {...dragHandlers}>
+    <main className={`overlay-shell ${snapshot.collapsed ? 'is-collapsed' : ''}`} {...dragHandlers}
+      onKeyDown={event => { if (event.key === 'Escape' && snapshot.overlayFullscreen) void command({type:'overlay-window', action:'fullscreen'}) }}>
       <header className="overlay-drag">
         <span className="overlay-brand">
           <Icon name="wave" />
@@ -78,6 +79,11 @@ function Overlay({
             <Icon name="collapse" />
           </button>
         )}
+        <div className="overlay-window-controls" aria-label="Overlay window controls">
+          <button className="icon-button" aria-label="Minimize overlay" title="Minimize overlay" onClick={() => void command({type:'overlay-window', action:'minimize'})}>−</button>
+          <button className="icon-button" aria-label={snapshot.overlayFullscreen ? 'Exit full screen' : 'Full screen overlay'} title={snapshot.overlayFullscreen ? 'Exit full screen (Esc)' : 'Full screen overlay'} onClick={() => void command({type:'overlay-window', action:'fullscreen'})}>⛶</button>
+          <button className="icon-button overlay-close" aria-label="Close overlay" title="Close overlay — recording continues" onClick={() => void command({type:'overlay-window', action:'close'})}>×</button>
+        </div>
       </header>
       <div className="overlay-mic-row"><MicrophoneControl snapshot={snapshot} command={command} /></div>
       {snapshot.collapsed ? (

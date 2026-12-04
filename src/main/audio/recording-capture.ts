@@ -1,3 +1,4 @@
+import { browserTab } from './browser-tab'
 import { app, BrowserWindow, desktopCapturer, ipcMain, session } from 'electron'
 import type { IpcMainInvokeEvent } from 'electron'
 import { join } from 'node:path'
@@ -41,7 +42,7 @@ interface Run {
   meeting?: MeetingProcessCapture; nativeSystem?: boolean; nativePadding?: number
   fallbackReady?: ReturnType<typeof deferred>
   outputRecovering?: boolean
-  watchdog?:ReturnType<typeof setInterval>;nativeActive?:boolean
+  watchdog?:ReturnType<typeof setInterval>;nativeActive?:boolean; stopTab?: () => void
   micOff?: () => void; micCheckOff?: () => void
   micAcks?: Map<string, ReturnType<typeof deferred>>; micCheck?: (available: boolean) => void
 }
@@ -96,6 +97,7 @@ export class RecordingCapture {
     this.quality.reset();this.received.clear()
     const generation = this.generation
     const config = this.config!
+    const tab = config.systemAudioEnabled && config.captureMode === 'tab'
     let target: MeetingTarget | undefined
     let fallbackReason = ''
     if (config.systemAudioEnabled && config.captureMode === 'meeting') {
@@ -114,12 +116,12 @@ export class RecordingCapture {
     if (config.microphoneEnabled) names.push('mic')
     if (config.systemAudioEnabled) names.push('system')
     const run: Run = { sources: [], partition: session.defaultSession,
-      ready: deferred(), done: deferred(), stopping: false, cleaned: false, nativeSystem: !!target }
+      ready: deferred(), done: deferred(), stopping: false, cleaned: false, nativeSystem: !!target || tab }
     this.run = run
     try {
       for (const name of names) run.sources.push(this.createSource(run, name))
       // The existing loopback window stays unloaded until fallback is needed. No device is opened.
-      const dormant = target ? run.sources.find(source => source.name === 'system') : undefined
+      const dormant = target || tab ? run.sources.find(source => source.name === 'system') : undefined
       if (dormant) { dormant.ready = true; dormant.finished = true }
       run.partition.setPermissionCheckHandler((contents, permission, _origin, details) => {
         const source = run.sources.find((item) => !item.window.isDestroyed() && item.window.webContents === contents)
@@ -237,7 +239,7 @@ export class RecordingCapture {
         if (run.stopping && run.sources.every((item) => item.finished)) run.done.resolve()
       })
 
-      if (names.includes('system') && !target) {
+      if (names.includes('system') && !target && !tab) {
         const script = app.isPackaged ? join(process.resourcesPath, 'audio/default-output.ps1')
           : join(__dirname, '../../resources/audio/default-output.ps1')
         run.monitorAbort = new AbortController()
@@ -308,6 +310,17 @@ export class RecordingCapture {
       }
       await Promise.all(run.sources.filter(source => source !== dormant).map(loadSource))
       if (run.sources.every(source => source.ready)) { clearTimeout(run.startupTimer); run.ready.resolve() }
+      if (tab) {
+        await browserTab.connection()
+        run.stopTab = browserTab.start(this.epoch, (pcm, metadata) => {
+          if (run.stopping || run.cleaned) return
+          let sum = 0; const data = new DataView(pcm.buffer, pcm.byteOffset, pcm.byteLength)
+          for (let i = 0; i < 1600; i++) sum += (data.getInt16(i * 2, true) / 32768) ** 2
+          this.level('system', Math.sqrt(sum))
+          publishMeetingAudio({state:'capturing', label:'Browser tab', message:'Recording only your selected browser tab.'})
+          return this.frame('system', pcm, metadata)
+        }, message => { publishMeetingAudio({state:'waiting', label:'Browser tab', message}); this.recovery?.notice(message) })
+      }
       if (target) {
         run.meeting = new MeetingProcessCapture(target, this.epoch, {
           frame: (pcm, metadata) => this.frame('system', pcm, metadata),
@@ -361,6 +374,7 @@ export class RecordingCapture {
     if (!run) return
     run.stoppingPromise ??= (async () => {
       run.stopping = true
+      run.stopTab?.()
       clearTimeout(run.startupTimer)
       try {
         for (const source of run.sources) {
@@ -464,6 +478,7 @@ export class RecordingCapture {
     clearInterval(run.watchdog)
     if (run.cleaned) return
     run.cleaned = true
+    run.stopTab?.()
     run.micOff?.(); run.micCheckOff?.(); run.micCheck?.(false)
     run.micAcks?.forEach(ack => ack.resolve())
     run.fallbackReady?.reject(new Error('Capture stopped.'))
