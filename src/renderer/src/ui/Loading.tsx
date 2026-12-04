@@ -10,6 +10,11 @@ export function LoadingSpinner() {
 
 type RegisterLoading = (id: string, label: string) => () => void
 const ModuleLoadingContext = createContext<RegisterLoading | null>(null)
+const LoadingScopeContext = createContext(true)
+
+export function ModuleLoadingScope({enabled,children}:{enabled:boolean;children:ReactNode}) {
+  return <LoadingScopeContext.Provider value={enabled}>{children}</LoadingScopeContext.Provider>
+}
 
 /** One overlay even when several sections of a module fetch their initial data. */
 export function ModuleLoadingBoundary({ children }: { children: ReactNode }) {
@@ -33,11 +38,12 @@ export function ModuleLoadingBoundary({ children }: { children: ReactNode }) {
 /** Register initial module loads only; background work belongs beside its progress. */
 export function useModuleLoading(active: boolean, label: string): void {
   const register = useContext(ModuleLoadingContext)
+  const enabled = useContext(LoadingScopeContext)
   const id = useId()
   useEffect(() => {
-    if (active && register) return register(id, label)
+    if (active && enabled && register) return register(id, label)
     return undefined
-  }, [active, id, label, register])
+  }, [active, enabled, id, label, register])
 }
 
 export function LoadingIndicator({ label = 'Loading…' }: { label?: string }) {

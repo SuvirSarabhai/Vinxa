@@ -12,7 +12,7 @@ export function RecordingFolder(){
   }
   return <section className="panel notes-settings"><h2>Recording folder</h2><p>{path || 'Loading folder…'}</p>
     <p>New recordings are saved in meeting folders here. Folder changes apply to the next session. Existing recordings stay in their original location.</p>
-    <SettingStatus name="recording-folder"/><button disabled={busy} onClick={()=>void run('choose')}>Choose Folder</button>{' '}
+    <SettingStatus quiet name="recording-folder"/><button disabled={busy} onClick={()=>void run('choose')}>Choose Folder</button>{' '}
     <button disabled={busy || !path} onClick={()=>void run('open')}>Open Folder</button>
     {message&&<p role="status">{message}</p>}{error&&<p className="error" role="alert">{error}</p>}</section>
 }

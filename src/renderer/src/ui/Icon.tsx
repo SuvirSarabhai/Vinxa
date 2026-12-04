@@ -1,6 +1,10 @@
 import type { SVGProps } from 'react'
 
 const paths = {
+  upload: 'M12 16V3m-5 5 5-5 5 5M4 15v6h16v-6',
+  bookmark: 'M6 3h12v18l-6-4-6 4V3Z',
+  layers: 'm12 3 10 5-10 5L2 8l10-5Zm-10 9 10 5 10-5M2 16l10 5 10-5',
+  refresh: 'M20 7V3m0 4h-4M4 17v4m0-4h4M5 7a8 8 0 0 1 15 0M4 17a8 8 0 0 0 15 0',
   wave: 'M3 10v4m4-8v12m5-16v20m5-16v12m4-8v4',
   play: 'm8 5 11 7-11 7V5Z',
   pause: 'M8 5v14M16 5v14',

@@ -2,7 +2,9 @@ import sys
 
 
 if __name__ == "__main__":
-    if '--enhance' in sys.argv:
+    if '--install-model' in sys.argv:
+        from sidecar.install_model import main
+    elif '--enhance' in sys.argv:
         from sidecar.enhance_recording import main
     elif '--refine' in sys.argv:
         from sidecar.refine_recording import main

@@ -6,7 +6,7 @@ import { AISettings } from './AISettings'
 import { SpeechSettings } from './SpeechSettings'
 import { defaultHotkeys, type Phase2Snapshot } from '../../../shared/phase2'
 
-it.each(['local', 'online'] as const)('separates transcription and AI provider pages from general microphone settings in %s mode', mode => {
+it.each(['local', 'online'] as const)('groups transcription and AI provider tabs without duplicating general microphone controls in %s mode', mode => {
   const snapshot: Phase2Snapshot = {
     mode, state: 'idle', busy: false, consentRequest: 0,
     config: { title: 'Integration', microphoneEnabled: true, systemAudioEnabled: true, microphoneDeviceId: null },
@@ -18,10 +18,12 @@ it.each(['local', 'online'] as const)('separates transcription and AI provider p
   expect(html).not.toContain('aria-label="AI provider"')
   expect(html).not.toContain('aria-label="Notes provider"')
   expect(html).not.toContain('<h2>Speech configuration</h2>')
-  expect(html).toContain('Vinxa Microphone')
+  expect(html).toContain('Vinxa Microphone');expect(html).toContain('Meeting detection hints');expect(html.match(/role="tab"/g)).toHaveLength(4)
   const ai=renderToStaticMarkup(createElement(AISettings))
   expect(ai.match(/aria-label="AI provider"/g)).toHaveLength(1)
-  for (const provider of ['Ollama (Local)', 'Groq (Cloud)', 'Claude (Cloud)', 'OpenAI (Cloud)']) expect(ai).toContain(provider)
+  for (const provider of ['Ollama · Offline', 'Groq (Cloud)', 'Claude (Cloud)', 'OpenAI (Cloud)']) expect(ai).toContain(provider)
+  expect(ai).toContain('<optgroup label="Local">');expect(ai).toContain('<optgroup label="Cloud">')
   const speech=renderToStaticMarkup(createElement(SpeechSettings))
-  expect(speech).toContain('Speech configuration');expect(speech).toContain('Online / Offline speech')
+  expect(speech).toContain('Local model library');expect(speech).toContain('Download Tiny English');expect(speech).toContain('Download Small multilingual')
+  expect(speech).toContain('Recognition preferences');expect(speech).toContain('Online / Offline speech')
 })

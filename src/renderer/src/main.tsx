@@ -4,6 +4,8 @@ import { Phase2App } from './Phase2'
 import { CaptureDiagnostic } from './CaptureDiagnostic'
 import { ModuleLoadingBoundary } from './ui/Loading'
 import './styles.css'
+import './workspace.css'
+import './tools.css'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

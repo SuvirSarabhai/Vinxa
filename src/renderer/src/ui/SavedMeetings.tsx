@@ -6,7 +6,7 @@ import { Icon } from './Icon'
 import type { SearchResult } from '../../../shared/phase4'
 import { MeetingSearch } from './MeetingSearch'
 import { MeetingDetailView } from './MeetingIntelligence'
-import { LibraryStorageMetrics } from './WorkspaceSettings'
+import { ActionMenu } from './ActionMenu'
 import { FailureNotice } from './FailureNotice'
 export { MeetingDetailView } from './MeetingIntelligence'
 
@@ -34,7 +34,10 @@ export function SavedMeetings({ openTarget }: { openTarget?: SearchResult | null
   const moduleLoading = !error && (!library || !!selected && detail?.meeting.id !== selected)
   useModuleLoading(moduleLoading, selected ? 'Loading meeting…' : 'Loading saved meetings…')
   const [reviewFilter, setReviewFilter] = useState('all')
-  const visibleMeetings = library?.meetings.filter(meeting => reviewFilter==='all' || (reviewFilter==='reviewed')===Boolean(meeting.reviewedAt)) ?? []
+  const [query, setQuery] = useState('')
+  const [sort, setSort] = useState('newest')
+  const visibleMeetings = (library?.meetings.filter(meeting => reviewFilter==='all' || (reviewFilter==='reviewed')===Boolean(meeting.reviewedAt)) ?? [])
+    .sort((a,b)=>sort==='title' ? a.title.localeCompare(b.title) : sort==='oldest' ? a.startedAt-b.startedAt : b.startedAt-a.startedAt)
   const request = useRef(0)
   const refresh = useCallback(async (foreground = false) => {
     const selectedId = selection.current
@@ -60,46 +63,41 @@ export function SavedMeetings({ openTarget }: { openTarget?: SearchResult | null
     catch (error) { setError(message(error)); return false }
     finally { setBusy(false) }
   }
-  async function manage(kind:'markdown'|'pdf'|'delete'|'recover'):Promise<void>{
-    if(!selected||busy)return
+  async function manage(kind:'markdown'|'pdf'|'delete'|'recover', id=selected):Promise<void>{
+    if(!id||busy)return
     setBusy(true);setError('');setNotice('')
     setBusyLabel(kind === 'delete' ? 'Deleting the meeting…' : kind === 'recover' ? 'Recovering the meeting…' : 'Exporting the meeting…')
     try{
       if(kind==='delete'){
-        const result=await window.vinxaMeetings.deleteMeeting(selected)
-        if(!result.cancelled){selection.current=null;setSelected(null);setDetail(null);setTarget(null);setNotice('Meeting permanently deleted.');await refresh()}
-      }else if(kind==='recover'){await window.vinxaMeetings.recoverMeeting(selected);await refresh();setNotice('Committed meeting data recovered. Review any missing-data warnings.')}
-      else{const result=await window.vinxaMeetings.exportMeeting({id:selected,format:kind});if(!result.cancelled)setNotice('Export saved: '+result.path)}
+        const result=await window.vinxaMeetings.deleteMeeting(id)
+        if(!result.cancelled){if(selection.current===id){selection.current=null;setSelected(null);setDetail(null);setTarget(null);setQuery('')}setNotice('Meeting permanently deleted.');await refresh()}
+      }else if(kind==='recover'){await window.vinxaMeetings.recoverMeeting(id);await refresh();setNotice('Committed meeting data recovered. Review any missing-data warnings.')}
+      else{const result=await window.vinxaMeetings.exportMeeting({id,format:kind});if(!result.cancelled)setNotice('Export saved: '+result.path)}
     }catch(error){await refresh();setError(message(error))}
     finally{setBusy(false)}
   }
   return <div className={selected ? "library-layout meeting-library-open" : "library-layout"}>
-    <LibraryStorageMetrics/>
-    {!selected&&<MeetingSearch open={result=>{setTarget(result);setSelected(result.meetingId);setDetail(null)}}/>}
-    <div className="library-toolbar">
-      {selected && <button onClick={() => { setSelected(null); setDetail(null) }}>Back to library</button>}
-      <button onClick={() => void refresh(true)} disabled={loading || busy} aria-busy={loading}>{loading && !moduleLoading && <LoadingSpinner />}Refresh</button>
-      {!selected && <label>Review status <select aria-label="Review status" value={reviewFilter} onChange={e => setReviewFilter(e.target.value)}>
+    {!selected&&<MeetingSearch onQueryChange={setQuery} meetingIds={new Set(visibleMeetings.map(meeting=>meeting.id))} open={result=>{selection.current=result.meetingId;setTarget(result);setSelected(result.meetingId);setDetail(null)}} toolbar={<>
+      <select aria-label="Review status" value={reviewFilter} onChange={e => setReviewFilter(e.target.value)}>
         <option value="all">All meetings</option><option value="reviewed">Reviewed</option><option value="unreviewed">Not reviewed</option>
-      </select></label>}
-      {selected&&<>
-        <button disabled={busy||loading} onClick={()=>void manage('markdown')}>Export Markdown</button>
-        <button disabled={busy||loading} onClick={()=>void manage('pdf')}>Export PDF</button>
-        <button disabled={busy||loading} onClick={()=>void manage('delete')}>Delete meeting</button>
-        {detail&&['interrupted','error'].includes(detail.meeting.recordingStatus)&&<button disabled={busy} onClick={()=>void manage('recover')}>Recover meeting</button>}
-      </>}
-      {library && <p>{library.stats.totalMeetings} meetings · {library.stats.pendingActions} pending actions</p>}
-    </div>
+      </select>
+      <select aria-label="Sort meetings" value={sort} onChange={e=>setSort(e.target.value)}><option value="newest">Newest first</option><option value="oldest">Oldest first</option><option value="title">Title A–Z</option></select>
+      <button onClick={() => void refresh(true)} disabled={loading || busy} aria-busy={loading}>{loading && !moduleLoading && <LoadingSpinner />}Refresh</button>
+    </>}/>}
+    {!selected && library && <p className="library-count">{library.stats.totalMeetings} meetings · {library.stats.pendingActions} pending actions</p>}
     {error && <FailureNotice message={error}/>}
     {notice&&<p className="notice" role="status">{notice}</p>}{busy && busyLabel && <LoadingIndicator label={busyLabel} />}
-    {selected ? detail?.meeting.id === selected && <MeetingDetailView key={detail.meeting.id} detail={detail} command={command} busy={busy} target={target} /> :
+    {selected ? detail?.meeting.id === selected && <MeetingDetailView key={detail.meeting.id} detail={detail} command={command} busy={busy} target={target}
+      onBack={()=>{selection.current=null;setSelected(null);setDetail(null);setTarget(null);setQuery('')}} manage={manage} refresh={()=>void refresh(true)} /> :
       library && (!library.meetings.length ? <section className="panel empty-state"><Icon name="library" />
         <h2>No saved meetings yet</h2><p>Start a local session to save its transcript and audio here.</p></section> :
-        <div className="saved-meeting-list">{!visibleMeetings.length && <p>No meetings match this review status.</p>}{visibleMeetings.map(meeting => <article className="panel current-meeting" key={meeting.id}>
-          <span className="icon-tile"><Icon name="transcript" /></span>
-          <div><h2>{meeting.title}</h2><p>{date(meeting.startedAt)} · {timestamp(meeting.duration)}</p>
-            <p className="muted">Recording {meeting.recordingStatus} · Notes {meeting.notesStatus} · {meeting.actionItemCount} actions · {meeting.reviewedAt ? 'Reviewed' : 'Not reviewed'}</p></div>
-          <button onClick={() => { setTarget(null); setSelected(meeting.id); setDetail(null) }}>Open meeting</button>
+        !query.trim() && <div className="saved-meeting-list">{!visibleMeetings.length && <div className="empty-state"><h2>No meetings match this filter</h2><p>Choose All meetings to see your library.</p></div>}{visibleMeetings.map(meeting => <article className="meeting-row" key={meeting.id}>
+          <Icon name="transcript" />
+          <div className="meeting-row-title"><h2 id={'meeting-title-'+meeting.id}>{meeting.title}</h2><p>{date(meeting.startedAt)} · {timestamp(meeting.duration)}</p></div>
+          <button className="meeting-row-open" aria-label="Open meeting" aria-describedby={'meeting-title-'+meeting.id} onClick={() => {selection.current=meeting.id; setTarget(null); setSelected(meeting.id); setDetail(null) }}><span className="sr-only">Open meeting</span></button>
+          <div className="meeting-row-state"><span>{meeting.recordingStatus==='completed' ? meeting.reviewedAt ? 'Reviewed' : 'Not reviewed' : 'Recording '+meeting.recordingStatus}</span>
+            <small className={meeting.notesStatus==='failed' ? 'error' : ''}>Notes {meeting.notesStatus} · {meeting.actionItemCount} actions</small></div>
+          <ActionMenu label="Meeting actions"><button disabled={busy} onClick={()=>void manage('markdown',meeting.id)}>Export Markdown</button><button disabled={busy} onClick={()=>void manage('pdf',meeting.id)}>Export PDF</button><button className="danger-text" disabled={busy} onClick={()=>void manage('delete',meeting.id)}>Delete meeting</button></ActionMenu>
         </article>)}</div>)}
   </div>
 }

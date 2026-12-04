@@ -1,8 +1,10 @@
 import { SpeechConnection } from '../speech-connection'
+import { ModelInstaller } from '../model-installer'
 import { dialog, ipcMain, Notification, safeStorage, shell } from 'electron'
 import type { BrowserWindow } from 'electron'
 import { z } from 'zod'
-import { phase5Channel, phase5RequestSchema, phase5ResultSchema } from '../../shared/phase5'
+import { phase5Channel, phase5RequestSchema, phase5ResultSchema, speechTuningSchema } from '../../shared/phase5'
+import { installedSpeechModel } from '../sidecar-manager'
 import type { Phase5Result } from '../../shared/phase5'
 import type { MeetingStore } from '../db/repository'
 import type { SessionController } from '../session-controller'
@@ -33,6 +35,7 @@ export function installPhase5(options: {
   let disposed = false
   const pending = new Set<Promise<unknown>>()
   const lifetime = new AbortController()
+  const modelInstaller = new ModelInstaller()
   const salesforce=new SalesforceConnector(store,safeStorage)
   const detector = new MeetingDetector(() => {
     if (!Notification.isSupported()) return
@@ -57,6 +60,14 @@ export function installPhase5(options: {
   async function request(input: unknown): Promise<Phase5Result> {
     const command = phase5RequestSchema.parse(input)
     switch (command.type) {
+      case 'speech-model-install':
+        if (controller.snapshot().busy || !['idle','completed','error'].includes(controller.getState())) throw new Error('Finish recording before downloading a speech model.')
+        modelInstaller.start(command.model)
+        return { message: 'Model installation requested.', modelInstallation: modelInstaller.view() }
+      case 'speech-model-status': return { message: '', modelInstallation: modelInstaller.view(),
+        speechModels: speechTuningSchema.shape.model.options.map(id => ({ id, installed: !!installedSpeechModel(process.resourcesPath, id) })) }
+      case 'speech-model-cancel':
+        await modelInstaller.cancel(); return { message: 'Download cancellation finished.', modelInstallation: modelInstaller.view() }
       case 'onboarding-status':return {message:'Onboarding availability loaded.',onboardingSuggested:!process.env.VINXA_SMOKE_USER_DATA&&store.setting('onboarding-complete')!=='true'&&store.setting('first-run-complete')!=='true'}
       case 'salesforce-status':return {message:'Salesforce connection status loaded. Stored verification is not a guarantee that a token is still valid.',salesforce:salesforce.view()}
       case 'salesforce-disconnect':salesforce.disconnect();return {message:'Salesforce token removed.',salesforce:salesforce.view()}
@@ -79,7 +90,8 @@ export function installPhase5(options: {
       case 'overview': return { message: 'Meeting tools are available from the workspace sidebar.',
         meetings: store.list().meetings.map(({ id, title }) => ({ id, title })), detecting: store.setting('meeting-detection') === 'true',
         encryption: await encryptionStatus(store.userData), speech: speechTuning(store.userData),
-        speechRuntime: getAppSpeech()?.configuration,
+          speechRuntime: getAppSpeech()?.configuration,
+          speechModels:speechTuningSchema.shape.model.options.map(id=>({id,installed:!!installedSpeechModel(process.resourcesPath,id)})),
         speechConnection: new SpeechConnection(store.userData).view(controller.snapshot().mode === 'online' ? 'online' : 'offline') }
       case 'bookmark': bookmark(); return { message: 'Bookmark saved.' }
       case 'detail': return { message: '', bookmarks: bookmarks(store, command.id),
@@ -180,6 +192,7 @@ export function installPhase5(options: {
   return { bookmark, async close() {
     disposed = true
     lifetime.abort()
+    await modelInstaller.cancel()
     detector.close()
     ipcMain.removeHandler(phase5Channel)
     await Promise.allSettled(pending)

@@ -58,7 +58,7 @@ async function main() {
       assert.ok(existsSync(script)); assert.match(readFileSync(script, 'utf8'), /UseSystemPasswordChar = \$true/)
     }
     let page = await desktop.firstWindow(); page.on('pageerror', error => report.errors.push(error.message))
-    await page.getByRole('button', { name: 'AI Provider', exact: true }).click()
+    await page.getByRole('button',{name:'Settings',exact:true}).click(); await page.getByRole('tab',{name:'AI & Notes',exact:true}).click()
     await page.getByRole('heading', { name: 'AI Provider', exact: true }).waitFor()
     const picker = page.getByRole('combobox', { name: 'AI provider', exact: true })
     await page.waitForFunction(() => !document.querySelector('[aria-label="AI provider"]').disabled)
@@ -93,9 +93,7 @@ async function main() {
     })
     for (const provider of ['groq', 'claude', 'openai']) {
       await picker.selectOption(provider)
-      await page.getByRole('combobox', { name: 'Do you already have an API key?', exact: true }).selectOption('no')
-      await page.getByRole('button', { name: 'Open official API key page', exact: true }).waitFor()
-      await page.getByRole('combobox', { name: 'Do you already have an API key?', exact: true }).selectOption('yes')
+      await page.getByRole('button', { name: 'Get an API key', exact: true }).waitFor()
       assert.equal(await page.locator('[aria-labelledby="ai-provider-heading"] input[type="password"]').count(), 0, 'Insight keys use the native secure dialog')
       await page.getByRole('checkbox', { name: /I allow meeting transcript content/ }).check()
       await page.getByRole('button', { name: 'Enter API key securely', exact: true }).click()

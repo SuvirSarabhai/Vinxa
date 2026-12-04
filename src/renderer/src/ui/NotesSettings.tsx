@@ -21,8 +21,8 @@ export function NotesSettings() {
     return () => { active = false }
   }, [])
   return <section className="panel notes-settings">
-    <h2>Meeting notes</h2><SettingStatus name="notes" />
-    <p className="muted">Configure generation limits. Provider selection is in AI Provider above.</p>
+    <h2>Meeting notes</h2><SettingStatus quiet name="notes" />
+    <p className="muted">Configure generation limits. Uses the provider selected above.</p>
     <form onSubmit={event => {
       event.preventDefault(); setBusy(true); setError(''); setNotice('')
       void window.vinxaMeetings.saveSettings(settings).then(value => {
@@ -30,12 +30,13 @@ export function NotesSettings() {
         setSettings(saved); setNotice('Notes settings saved.')
       }).catch(error => setError(error instanceof Error ? error.message : 'Settings could not be saved.')).finally(() => setBusy(false))
     }}>
-      <p className="field-help">Meeting records are generated in English. Names, figures and technical terms retain their spoken wording. Transcription language is configured in Speech configuration above.</p>
-      <p className="field-help">Names, technical terms and quoted phrases are kept as spoken.</p>
+      <p className="field-help">Meeting records are generated in English. Names, figures and technical terms retain their spoken wording. Transcription language is configured in the Transcription tab.</p>
+      <details className="settings-details"><summary>Advanced generation limits</summary><div className="settings-field-grid">
       <label className="field">Transcript characters per chunk<input type="number" min={1000} max={24000} value={settings.chunkCharacters}
         onChange={event => setSettings({ ...settings, chunkCharacters: Number(event.target.value) })} /></label>
       <label className="field">Provider timeout in seconds<input type="number" min={10} max={600} value={settings.timeoutSeconds}
         onChange={event => setSettings({ ...settings, timeoutSeconds: Number(event.target.value) })} /></label>
+      </div></details>
       {error && <p className="error" role="alert">{error}</p>}
       {notice && <p className="success" role="status">{notice}</p>}
       <button className="primary" disabled={!loaded || busy} aria-busy={busy}>{busy && <LoadingSpinner />}{busy ? 'Saving…' : 'Save notes settings'}</button>

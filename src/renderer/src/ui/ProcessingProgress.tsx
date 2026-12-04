@@ -1,9 +1,14 @@
 import type { MeetingDetail } from '../../../shared/meetings'
 import { LoadingSpinner } from './Loading'
 
+export function isMeetingProcessing(detail: MeetingDetail): boolean {
+  return detail.meeting.notesStatus === 'processing' || detail.refinement?.status === 'running' ||
+    !!detail.progress && !['queued','paused','failed','completed'].includes(detail.progress.stage)
+}
+
 export function ProcessingProgress({ detail }: { detail: MeetingDetail }) {
   const value = detail.progress
-  const active = detail.meeting.notesStatus === 'processing' || detail.refinement?.status === 'running'
+  const active = isMeetingProcessing(detail)
   if (!value && !active && detail.meeting.notesStatus !== 'pending') return null
   const label = value?.message ?? (active ? 'Preparing meeting notes…' : detail.meeting.notesMessage || 'Notes are queued.')
   const determinate = value?.total != null && !['failed','paused','queued'].includes(value.stage)

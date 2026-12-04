@@ -1,5 +1,6 @@
 import { SettingStatus, useAppliedSetting } from './SettingStatus'
 import { SpeechConnectionSettings } from './SpeechConnectionSettings'
+import { SpeechModelLibrary } from './SpeechModelLibrary'
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import type { Phase5Result } from '../../../shared/phase5'
@@ -39,33 +40,47 @@ export function SpeechSettings() {
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Speech settings could not be saved.') }
     finally { setBusy(false) }
   }
+  const installed = (id:string) => overview?.speechModels?.some(model=>model.id===id&&model.installed) ?? false
+  const models = [
+    {id:'tiny.en',name:'Tiny English',description:'English only · lighter local model'},
+    {id:'base.en',name:'Base English',description:'English only'},
+    {id:'base',name:'Base multilingual',description:'English, Hindi and other supported languages'},
+    {id:'small',name:'Small multilingual',description:'More local processing than Base'},
+    {id:'large-v3',name:'Large v3',description:'Substantially heavier on a CPU laptop'}
+  ] as const
   return <div className="speech-settings">
     <SpeechConnectionSettings onModeChange={setMode} />
-    {error && <p role="alert" className="error">{error}</p>}
-    {message && <p role="status" className="notice">{message}</p>}
-    <section className="panel"><h2>Speech configuration</h2><SettingStatus name="speech" /><p>Language and hotwords also apply to Deepgram; model, VAD and two-model choices apply only to Offline mode.</p><p>Applies now while idle, or after this recording. For English/Hindi speech, choose Hinglish with a multilingual model. Large-v3 needs substantially more CPU time for live captions. Offline Hinglish limits language detection to English and Hindi. Online Hinglish provides English/Hindi hints to Deepgram; these bias detection but do not strictly exclude other languages. Auto considers all supported languages. Recognition and script can still be imperfect. Battery power can reduce CPU throughput.</p>
-        {overview?.speechRuntime && <details><summary>Active speech settings</summary>
-          <p>{overview.speechRuntime.model} · {overview.speechRuntime.language} · {overview.speechRuntime.ready ? 'Ready' : 'Not ready'}</p>
-          {overview.speechRuntime.twoStage && <p>Two-model mode: base live → small after Stop → notes. Follow refinement in Library.</p>}
-          {overview.speechRuntime.twoStage && <p>Live chunks are normally 1–2 seconds. Waiting adjacent chunks may share a decode of up to 4 seconds to retain more speech.</p>}
-          {!overview.speechRuntime.twoStage && <p>Automatic small refinement is off. The selected model runs live; choose two-model mode below to enable refinement for future recordings.</p>}
-          <p>Hotwords: {overview.speechRuntime.hotwords || 'None'}</p>
-          {overview.speechRuntime.encoderContextSeconds && <p>Live encoder context: {overview.speechRuntime.encoderContextSeconds}s minimum; expands to retain all audio.</p>}
-          <p>CPU threads: {overview.speechRuntime.cpuThreads} · Beam size: {overview.speechRuntime.beamSize} · Update interval: {overview.speechRuntime.intervalSeconds}s · Window: {overview.speechRuntime.windowSeconds}s · VAD: {overview.speechRuntime.vadThreshold}/{overview.speechRuntime.vadRelease}</p>
-          <p>These are the current engine settings. Changes are prepared between recordings. The current recording keeps its active settings. PowerShell overrides apply at launch.</p>
-        </details>}
-        <form onSubmit={save}><fieldset disabled={!loaded || busy}>
-          {mode === 'offline' && <><label className="check"><input type="checkbox" checked={speech.twoStage} onChange={e => setSpeech({ ...speech, twoStage: e.target.checked })} />Use base live and small after Stop</label>
-          <p>Small refines saved audio before notes. Language and hotwords apply to both stages. When this is off, automatic refinement is disabled.</p>
-          <label>Single-model choice<select disabled={speech.twoStage} value={speech.model} onChange={e => setSpeech(current=>selectSpeechModel(current,e.target.value as typeof current.model))}>
-            <option value="tiny.en">tiny.en (English only)</option><option value="base.en">base.en (English only)</option><option value="base">base (multilingual, lighter)</option><option value="small">small (multilingual, heavier)</option><option value="large-v3">large-v3 (multilingual, slowest on CPU)</option></select></label></>}
-          <label>Language<select value={speech.language} onChange={e => setSpeech(current=>selectSpeechLanguage(current,e.target.value as typeof current.language))}><option value="hinglish">Hinglish (English + Hindi only)</option><option value="auto">Auto (all supported languages)</option><option value="en">English (fixed)</option><option value="hi">Hindi (fixed)</option></select></label>
-          <label>Hotwords<input type="text" maxLength={200} value={speech.hotwords} placeholder="Navya, Devansh, Aniket" onChange={e => setSpeech({ ...speech, hotwords: e.target.value })} /></label>
-          <p>Optional names or terms, up to 200 characters. Hints can help spelling but do not guarantee recognition or lower delay.</p>
-          {mode === 'offline' && <><label>VAD onset<input type="number" min="0.1" max="0.95" step="0.05" value={speech.vadThreshold} onChange={e => setSpeech({ ...speech, vadThreshold: Number(e.target.value) })} /></label>
-          <label>VAD release<input type="number" min="0.05" max="0.9" step="0.05" value={speech.vadRelease} onChange={e => setSpeech({ ...speech, vadRelease: Number(e.target.value) })} /></label></>}
-          <button className="primary" type="submit" aria-busy={busy}>{busy && <LoadingSpinner />}{busy ? 'Saving…' : 'Save speech configuration'}</button>
-        </fieldset></form>
-      </section>
+    <SpeechModelLibrary onModelsChange={speechModels=>setOverview(previous=>previous?{...previous,speechModels}:previous)}/>
+    <section className="panel"><h2>Recognition preferences</h2>
+      <p className="muted">Changes apply while idle or after the current recording.</p><SettingStatus quiet name="speech" />
+      {error && <p role="alert" className="error">{error}</p>}
+      {message && <p role="status" className="notice">{message}</p>}
+      <form onSubmit={save}><fieldset disabled={!loaded || busy}>
+        {mode==='offline' && <>
+          <label className="settings-toggle-row"><span><strong>Refine after recording</strong><small>Use Base for live captions and Small for a reviewable refinement after Stop.</small></span>
+            <input type="checkbox" role="switch" aria-label="Use base live and small after Stop" checked={speech.twoStage} onChange={e=>setSpeech({...speech,twoStage:e.target.checked})}/></label>
+          {speech.twoStage ? <div className="model-pipeline"><span>Base · live captions <small>{installed('base')?'Installed':'Not installed'}</small></span><span aria-hidden="true">→</span><span>Small · refinement <small>{installed('small')?'Installed':'Not installed'}</small></span></div> :
+            <fieldset className="model-choices"><legend>Local transcription model</legend>{models.map(model=><label key={model.id} className={'model-choice '+(speech.model===model.id?'is-selected':'')}>
+              <input type="radio" name="local-speech-model" value={model.id} checked={speech.model===model.id} disabled={!installed(model.id)} onChange={()=>setSpeech(current=>selectSpeechModel(current,model.id))}/>
+              <span><strong>{model.name}</strong><small>{model.description}</small></span><span className={'model-state '+(installed(model.id)?'is-installed':'')}>{installed(model.id)?'Installed':'Not installed'}</span>
+            </label>)}</fieldset>}
+          <p className="field-help">Download missing models from the Local model library above, then select one here. Two-stage mode requires both Base multilingual and Small.</p>
+        </>}
+        <div className="settings-field-grid">
+          <label>Language<select value={speech.language} onChange={e=>setSpeech(current=>selectSpeechLanguage(current,e.target.value as typeof current.language))}><option value="hinglish">Hinglish (English + Hindi)</option><option value="auto">Auto</option><option value="en">English</option><option value="hi">Hindi</option></select></label>
+          <label>Hotwords<input type="text" maxLength={200} value={speech.hotwords} placeholder="Navya, Devansh, Aniket" onChange={e=>setSpeech({...speech,hotwords:e.target.value})}/></label>
+        </div>
+        <p className="field-help">Hotwords hint at spelling; recognition is not guaranteed. Hinglish uses English/Hindi language hints. English-only models cannot transcribe Hindi reliably.</p>
+        <details className="settings-details"><summary>Advanced speech settings</summary>
+          {mode==='offline'&&<div className="settings-field-grid"><label>VAD onset<input type="number" min="0.1" max="0.95" step="0.05" value={speech.vadThreshold} onChange={e=>setSpeech({...speech,vadThreshold:Number(e.target.value)})}/></label>
+          <label>VAD release<input type="number" min="0.05" max="0.9" step="0.05" value={speech.vadRelease} onChange={e=>setSpeech({...speech,vadRelease:Number(e.target.value)})}/></label></div>}
+          <p className="field-help">VAD determines when speech starts and ends. Larger models and battery power can increase delay. Online mode uses Deepgram; local model and VAD choices apply only to Offline mode.</p>
+          {overview?.speechRuntime&&<div className="settings-readout"><h3>Active speech settings</h3><p>{overview.speechRuntime.model} · {overview.speechRuntime.language} · {overview.speechRuntime.ready?'Ready':'Not ready'}</p>
+            <p>CPU threads: {overview.speechRuntime.cpuThreads} · Beam: {overview.speechRuntime.beamSize} · Update: {overview.speechRuntime.intervalSeconds}s · Window: {overview.speechRuntime.windowSeconds}s</p>
+            <p className="field-help">The current recording keeps its active settings. Launch-time PowerShell overrides may differ from saved preferences.</p></div>}
+        </details>
+        <div className="form-actions"><button className="primary" type="submit" aria-busy={busy}>{busy&&<LoadingSpinner/>}{busy?'Saving…':'Save speech configuration'}</button></div>
+      </fieldset></form>
+    </section>
   </div>
 }

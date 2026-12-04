@@ -1,0 +1,93 @@
+/* Tools reuse Vinxa's root aqua/ink tokens. Capture, settings and library layout are unchanged. */
+.app-shell:has(.tools-content) { background:#f6fafa; }
+.app-content:has(.tools-content) { max-width:none; padding:24px 32px; }
+.app-content:has(.tools-content) > .page-heading { margin-bottom:24px; }
+.app-content:has(.tools-content) > .page-heading h1 { font-size:26px; }
+.tools-content { --tool-surface:#fff; --tool-subtle:#f6fafa; --tool-border:#e0e8eb; --tool-selected:#dff7f6; --tool-focus:#00818b; width:100%; min-width:0; }
+.tools-content [hidden] { display:none !important; }
+.tools-tabs { display:flex; align-items:stretch; gap:0; border-bottom:1px solid var(--tool-border); margin-bottom:24px; overflow-x:auto; }
+.tools-content .tools-tabs button { flex:0 0 auto; gap:10px; padding:12px 24px; min-height:48px; border:1px solid var(--tool-border); border-bottom:2px solid transparent; border-radius:10px 10px 0 0; background:var(--tool-surface); font-size:14px; font-weight:500; }
+.tools-tabs button+button { border-left:0; }
+.tools-tabs button[aria-selected='true'] { background:var(--tool-selected); color:var(--ink); border-bottom-color:var(--primary); font-weight:600; }
+.tools-tabs button svg { width:20px; height:20px; }
+.tools-content .tool-card { margin:0; padding:24px; border:1px solid var(--tool-border); border-radius:12px; background:var(--tool-surface); box-shadow:none; }
+.tool-stack { display:grid; gap:24px; }
+.tools-content .tool-card > * + * { margin-top:16px; }
+.tools-content h2 { font-size:20px; font-weight:650; line-height:1.35; }
+.tools-content h3 { font-size:16px; font-weight:600; }
+.tools-content p { font-size:14px; line-height:1.6; }
+.tools-content .tool-help, .tools-content .field-help { color:var(--muted); font-size:13px; line-height:1.6; }
+.tool-card-heading { display:flex; align-items:flex-start; gap:16px; }
+.tool-card-heading > div { min-width:0; }
+.tool-card-heading p { color:var(--muted); margin-top:6px; }
+.tool-icon { display:inline-flex; align-items:center; justify-content:center; width:48px; height:48px; flex:none; background:var(--tool-selected); border-radius:10px; color:var(--ink); }
+.tool-icon svg { width:26px; height:26px; }
+.tools-content button { min-height:38px; padding:9px 14px; font-size:13px; font-weight:500; border-radius:8px; }
+.tools-content button.primary { background:var(--primary); color:#113032; border-color:transparent; font-weight:600; }
+.tools-content button.primary:hover:not(:disabled) { background:#06bac7; }
+.tools-content :is(button,input,select,textarea,summary):focus-visible { outline:2px solid var(--tool-focus); outline-offset:3px; }
+.tools-content label { display:grid; gap:8px; margin:0; font-size:13px; font-weight:500; min-width:0; }
+.tools-content input:not([type='checkbox']), .tools-content select { width:100%; min-width:0; min-height:40px; padding:9px 12px; border:1px solid var(--tool-border); border-radius:8px; background:var(--tool-surface); color:var(--ink); font-size:14px; }
+.tools-content label.check { display:flex; align-items:flex-start; gap:10px; line-height:1.6; }
+.tools-content label.check input { flex:none; margin-top:4px; accent-color:#00818b; }
+.tools-content fieldset { border:0; margin:0; padding:0; min-width:0; }
+.tool-actions { display:flex; flex-wrap:wrap; align-items:center; gap:12px; }
+.tool-centered-action { display:flex; flex-direction:column; align-items:center; gap:12px; text-align:center; padding:8px 0; }
+.tool-centered-action .tool-actions { justify-content:center; }
+.tools-content .audio-import-upload { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; text-align:center; min-height:210px; padding:24px; border:1px dashed #b7d0d4; background:var(--tool-subtle); border-radius:10px; }
+.audio-import-upload > svg { width:36px; height:36px; color:var(--muted); }
+.audio-import-upload p { color:var(--muted); }
+.audio-import-upload strong { max-width:100%; overflow-wrap:anywhere; }
+.tool-processing-mode, .tool-security-note { display:flex; gap:12px; align-items:center; background:var(--tool-subtle); border:1px solid var(--tool-border); border-radius:8px; padding:12px 16px; }
+.tool-processing-mode p, .tool-security-note p { flex:1; font-size:12px; color:var(--muted); }
+.tool-processing-mode button { flex:none; }
+.tool-feedback { color:var(--muted); font-size:13px !important; }
+.tools-content .notice { color:var(--ink); background:var(--tool-selected); border-color:var(--tool-border); }
+.tools-content .error { color:var(--danger); }
+.tool-meeting-picker { display:flex; align-items:flex-end; flex-wrap:wrap; gap:12px; margin:20px 0; }
+.tool-meeting-picker label { flex:1; min-width:180px; max-width:720px; }
+.tool-meeting-picker > p { flex-basis:100%; }
+.tool-empty { display:flex; flex-direction:column; align-items:center; justify-content:center; text-align:center; padding:28px 20px; min-height:160px; gap:12px; border:1px dashed var(--tool-border); border-radius:10px; background:var(--tool-subtle); }
+.tool-empty svg { width:28px; height:28px; color:var(--muted); }
+.tool-empty p { color:var(--muted); font-size:13px; }
+.tools-content kbd { border:1px solid var(--tool-border); background:var(--tool-surface); color:var(--ink); padding:3px 6px; border-radius:5px; font:12px 'JetBrains Mono',monospace; white-space:nowrap; }
+.tool-bookmark-list { list-style:none; margin:0; padding:0; }
+.tool-bookmark-list li { display:flex; align-items:center; justify-content:space-between; gap:16px; padding:16px 0; border-bottom:1px solid var(--tool-border); }
+.tool-bookmark-list li > div { min-width:0; }
+.tool-bookmark-list p { color:var(--muted); margin:6px 0 0; }
+.tools-content .bookmark-link { border:0; background:transparent; padding:0; min-height:28px; text-align:left; justify-content:flex-start; }
+.bookmark-link time { flex:none; font:12px 'JetBrains Mono',monospace; color:var(--muted); }
+.tool-connection-status { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:12px !important; }
+.tool-connection-status span { margin-left:auto; border:1px solid var(--tool-border); padding:4px 10px; border-radius:6px; background:var(--tool-subtle); }
+.salesforce-config-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:20px 24px; }
+.tool-mapping-help { margin-top:20px; color:var(--muted); font-size:13px; }
+.tool-mapping-help summary { cursor:pointer; padding:4px 0; }
+.tool-mapping-help p { font-size:13px; margin-top:8px; }
+.connection-actions { margin:20px 0 12px; padding-top:20px; border-top:1px solid var(--tool-border); }
+.salesforce-delivery, .salesforce-history { border-top:1px solid var(--tool-border); margin-top:24px; padding-top:24px; }
+.salesforce-delivery > * + *, .salesforce-history > * + * { margin-top:12px; }
+.salesforce-delivery > label:not(.check) { max-width:720px; }
+.salesforce-history ul { list-style:none; padding:0; }
+.salesforce-history li { display:flex; flex-wrap:wrap; gap:8px 16px; padding:12px 0; border-bottom:1px solid var(--tool-border); font-size:13px; }
+.salesforce-history small { flex-basis:100%; color:var(--muted); overflow-wrap:anywhere; }
+.tools-content .import-transcript { margin-top:20px; }
+.tools-content .import-transcript .segment { background:transparent; border:0; border-bottom:1px solid var(--tool-border); padding:16px 0; }
+[data-theme='dark'] .app-shell:has(.tools-content) { background:#142426; }
+[data-theme='dark'] .tools-content { --tool-surface:#1b3033; --tool-subtle:#203a3c; --tool-border:#385357; --tool-selected:#244b45; --tool-focus:#07d2e0; }
+[data-theme='dark'] .tools-tabs button[aria-selected='true'] { background:var(--tool-selected); }
+@media(max-width:900px) {
+  .app-content:has(.tools-content) { padding:24px; }
+  .salesforce-config-grid { grid-template-columns:minmax(0,1fr); gap:16px; }
+  .tools-content .tools-tabs button { padding:12px 16px; }
+  .tool-processing-mode { flex-wrap:wrap; }
+  .tool-processing-mode p { min-width:160px; }
+}
+@media(max-width:650px) {
+  .app-content:has(.tools-content) { padding:16px; }
+  .tools-content .tool-card { padding:20px; }
+  .tool-card-heading { gap:12px; }
+  .tools-content .tools-tabs button { padding:10px 12px; }
+  .tools-tabs svg { display:none; }
+  .tool-connection-status { flex-wrap:wrap; }
+  .tool-connection-status span { margin-left:0; }
+}
