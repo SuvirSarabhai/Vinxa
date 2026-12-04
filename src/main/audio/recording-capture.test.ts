@@ -39,11 +39,13 @@ vi.mock('electron', () => ({
 }))
 
 import { RecordingCapture } from './recording-capture'
+import { browserTab } from './browser-tab'
 import { vinxaMicrophone } from './microphone-state'
 import { watchWindowsDefaultOutput } from './windows-output-monitor'
 let capture: RecordingCapture | undefined
 afterEach(async () => {
   await capture?.abort()
+  browserTab.close()
   await vinxaMicrophone.setMicMuted(false)
   capture = undefined
   fake.handlers.clear(); fake.windows.length = 0; fake.changed = undefined
@@ -51,6 +53,31 @@ afterEach(async () => {
 })
 
 describe('production capture coordinator', () => {
+  it('starts tab mode without opening system loopback and rejects frames after pause/stop', async () => {
+    const frame = vi.fn()
+    capture = new RecordingCapture(frame, vi.fn(), vi.fn())
+    await capture.start({title:'One tab',microphoneEnabled:false,systemAudioEnabled:true,microphoneDeviceId:null,captureMode:'tab'})
+    expect(fake.windows[0].loadFile).not.toHaveBeenCalled()
+    expect(fake.nativeStart).not.toHaveBeenCalled()
+    const url = new URL(await browserTab.connection()), headers = {Authorization:'Bearer '+url.hash.slice(1)}
+    const state = await (await fetch(url.origin+'/status',{headers})).json()
+    const post = () => fetch(url.origin+'/audio',{method:'POST',headers:{...headers,'X-Session':state.session,'X-Sequence':'0'},body:Buffer.alloc(3200)})
+    expect((await post()).status).toBe(204)
+    expect(frame).toHaveBeenCalledWith('system',expect.any(Uint8Array),expect.objectContaining({sampleCount:1600}))
+    await capture.stop()
+    expect((await post()).status).toBe(409)
+  })
+  it('starts all-system audio with no meeting or active application discovery', async () => {
+    fake.discover.mockRejectedValue(new Error('No meeting apps'))
+    const frame = vi.fn()
+    capture = new RecordingCapture(frame, vi.fn(), vi.fn())
+    await capture.start({title:'Any audio',microphoneEnabled:false,systemAudioEnabled:true,microphoneDeviceId:null,captureMode:'system'})
+    expect(fake.discover).not.toHaveBeenCalled()
+    expect(fake.nativeStart).not.toHaveBeenCalled()
+    expect(fake.windows[0].loadFile).toHaveBeenCalledOnce()
+    await capture.stop()
+  })
+
   it('keeps meeting fallback capture running while the output watcher prepares and aborts that watcher on stop', async () => {
     const target = { id: 'zoom.exe:123:10', pid: 123, name: 'zoom.exe', label: 'Zoom', title: 'Zoom', active: true, dedicated: false }
     fake.discover.mockResolvedValue({ supported: true, candidates: [target] })

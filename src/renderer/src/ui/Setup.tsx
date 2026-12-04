@@ -24,12 +24,14 @@ export function Setup({
   busy: boolean
   error: string
 }) {
-  const [config, setConfig] = useState<RecordingConfig>({ ...snapshot.config, captureMode: snapshot.config.captureMode ?? 'meeting' })
+  const [config, setConfig] = useState<RecordingConfig>({ ...snapshot.config, captureMode: snapshot.config.captureMode ?? 'system' })
   const [meetingReady, setMeetingReady] = useState(false)
   const [consent, setConsent] = useState(false)
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([])
+  const [discovering, setDiscovering] = useState(false)
+  const refreshDevices = useRef<() => Promise<void>>(async () => {})
   const [deviceMessage, setDeviceMessage] = useState(
-    'Device names may stay hidden until microphone permission is granted. Capture starts after consent.'
+    'Checking available microphones…'
   )
   const [copied, setCopied] = useState(false)
   const dialog = useRef<HTMLElement>(null), cancelButton = useRef<HTMLButtonElement>(null)
@@ -46,18 +48,24 @@ export function Setup({
     let cancelled = false
     const media = navigator.mediaDevices
     async function refresh(): Promise<void> {
+      if (!cancelled) setDiscovering(true)
       if (!media?.enumerateDevices) {
         setDeviceMessage('Device discovery is unavailable. Use System default.')
+        setDiscovering(false)
         return
       }
       try {
         const available = await media.enumerateDevices()
-        if (!cancelled)
-          setDevices(available.filter((device) => device.kind === 'audioinput' && device.deviceId))
+        if (!cancelled) {
+          const microphones = available.filter(device => device.kind === 'audioinput' && device.deviceId && device.deviceId !== 'default')
+          setDevices(microphones)
+          setDeviceMessage(microphones.length ? 'Choose your laptop, headset, USB or other connected microphone. Discovery does not record audio.' : 'No other microphones found. Connect a microphone and refresh. Check Windows microphone access if it stays missing.')
+        }
       } catch {
         if (!cancelled) setDeviceMessage('Device names are unavailable. Use System default.')
-      }
+      } finally { if (!cancelled) setDiscovering(false) }
     }
+    refreshDevices.current = refresh
     void refresh()
     media?.addEventListener('devicechange', refresh)
     return () => {
@@ -98,7 +106,7 @@ export function Setup({
       <div className="setup-content">
         <p className="eyebrow">BEFORE YOU BEGIN</p>
         <h1 id="consent-title">{recordingConsentTitle}</h1>
-        {provider && <p className="field-help">Audio sources: {[config.microphoneEnabled && 'microphone', config.systemAudioEnabled && (config.captureMode === 'system' ? 'all system audio' : 'meeting audio')].filter(Boolean).join(' + ') || 'none'}. Notes: {provider.provider === 'ollama' ? 'processed locally (Ollama)' : 'Cloud: ' + aiProviderLabels[provider.provider]}. {snapshot.mode === 'online' && 'Speech: cloud (Deepgram).'}</p>}
+        {provider && <p className="field-help">Audio sources: {[config.microphoneEnabled && 'microphone', config.systemAudioEnabled && (config.captureMode === 'tab' ? 'one browser tab' : config.captureMode === 'meeting' ? 'selected app audio' : 'all system audio')].filter(Boolean).join(' + ') || 'none'}. Notes: {provider.provider === 'ollama' ? 'processed locally (Ollama)' : 'Cloud: ' + aiProviderLabels[provider.provider]}. {snapshot.mode === 'online' && 'Speech: cloud (Deepgram).'}</p>}
         <p id="consent-description">{recordingConsentBody}</p>
         {snapshot.mode === 'demo' && (
           <p className="notice">
@@ -132,11 +140,13 @@ export function Setup({
           <label className="field">
             Microphone
             <select
+              aria-label="Recording microphone"
               value={config.microphoneDeviceId ?? ''}
               disabled={!config.microphoneEnabled || busy}
               onChange={(event) => setConfig({ ...config, microphoneDeviceId: event.target.value || null })}
             >
               <option value="">System default</option>
+              {config.microphoneDeviceId && !devices.some(device => device.deviceId === config.microphoneDeviceId) && <option value={config.microphoneDeviceId} disabled>Selected microphone (not connected)</option>}
               {devices.map((device, index) => (
                 <option key={device.deviceId} value={device.deviceId}>
                   {device.label || `Microphone ${index + 1}`}
@@ -145,6 +155,7 @@ export function Setup({
             </select>
             <small className="field-help">{deviceMessage}</small>
           </label>
+          <button type="button" disabled={busy || discovering} onClick={() => void refreshDevices.current()}>{discovering ? 'Checking microphones…' : 'Refresh microphones'}</button>
           <fieldset className="audio-options">
             <label className="field">Microphone use
               <select aria-label="Microphone use" value={config.microphoneMode ?? 'isolated'} disabled={busy || !config.microphoneEnabled}

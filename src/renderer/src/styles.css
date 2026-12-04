@@ -1103,6 +1103,10 @@ input[type='checkbox'] {
   gap: 7px;
   font-size: 14px;
 }
+.overlay-window-controls { display: flex; gap: 3px; margin-left: auto; flex-shrink: 0; }
+.overlay-window-controls .icon-button { font-size: 19px; line-height: 1; }
+.overlay-window-controls .overlay-close:hover { background: #c93232; color: white; }
+.overlay-drag { flex-wrap: wrap; }
 .overlay-brand svg {
   width: 18px;
   height: 18px;
