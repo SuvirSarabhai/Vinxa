@@ -1,13 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Phase5Result } from '../../../shared/phase5'
 import { LoadingSpinner } from './Loading'
+import { speechModelSize } from '../../../shared/model-sizes'
+import { speechModelCatalog } from '../../../shared/speech-model-catalog'
+import { ModelTooltip } from './ModelTooltip'
 
-const models = [
-  { id: 'tiny.en', name: 'Tiny English', detail: 'English only · smallest download' },
-  { id: 'base.en', name: 'Base English', detail: 'English only · lightweight' },
-  { id: 'base', name: 'Base multilingual', detail: 'English, Hindi and other supported languages · live captions' },
-  { id: 'small', name: 'Small multilingual', detail: 'More processing required · used for post-recording refinement' }
-] as const
+const models = speechModelCatalog.filter(model => model.id !== 'large-v3')
 
 export function SpeechModelLibrary({ onModelsChange }: { onModelsChange(models: NonNullable<Phase5Result['speechModels']>): void }) {
   const [state, setState] = useState<Phase5Result | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState('')
@@ -40,7 +38,7 @@ export function SpeechModelLibrary({ onModelsChange }: { onModelsChange(models: 
       const installed = state?.speechModels?.some(item => item.id === model.id && item.installed)
       const current = state?.modelInstallation?.model === model.id ? state.modelInstallation : undefined
       return <div className="model-download-row" key={model.id}>
-        <div><strong>{model.name}</strong><p className="field-help">{model.detail}</p>
+        <div><span className="model-name-line"><strong>{model.name}</strong><ModelTooltip name={model.name} guidance={model.guidance}/></span><p className="field-help">{speechModelSize(model.id)} · {model.description}</p>
           {current && <p className={current.status === 'failed' ? 'error' : 'field-help'} role={current.status === 'failed' ? 'alert' : 'status'}>{current.status === 'downloading' && <LoadingSpinner />}{current.message}</p>}</div>
         {current?.status === 'downloading' ? <button type="button" disabled={busy} onClick={() => void run()}>Cancel download</button>
           : installed ? <span className="model-state is-installed">Installed</span>

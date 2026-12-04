@@ -35,7 +35,7 @@ export class AIProviderConfiguration {
   private fingerprint(selection: AISelection): string {
     return createHash('sha256').update(JSON.stringify(selection)).update(this.key(selection.provider) ?? '').digest('hex')
   }
-  private async models(provider: AIProviderId, fetcher: Fetcher): Promise<string[]> {
+  private async models(provider: AIProviderId, fetcher: Fetcher): Promise<{ names: string[]; sizes?: Record<string, number> }> {
     const key = this.key(provider)
     if (provider !== 'ollama' && !key) throw new Error('Enter an API key in the secure dialog before loading models.')
     if (provider === 'ollama') {
@@ -45,8 +45,9 @@ export class AIProviderConfiguration {
         const installed = [join(process.env.LOCALAPPDATA || '', 'Programs', 'Ollama', 'ollama.exe'), join(process.env.ProgramFiles || '', 'Ollama', 'ollama.exe')].some(path => existsSync(path))
         throw new Error(installed ? 'Ollama is installed but is not responding. Start Ollama and reload models.' : 'Ollama is not responding. Install Ollama from ollama.com/download, start it, then reload models. Custom installations must also be running on port 11434.')
       }
-      const data = z.object({ models: z.array(z.object({ name: z.string(), remote_host: z.string().optional(), remote_model: z.string().optional() })) }).parse(value)
-      return data.models.filter(item => !item.remote_host && !item.remote_model && !/:cloud(?:-|$)/i.test(item.name)).map(item => item.name).sort()
+      const data = z.object({ models: z.array(z.object({ name: z.string(), size: z.number().int().positive().safe().optional().catch(undefined), remote_host: z.string().optional(), remote_model: z.string().optional() })) }).parse(value)
+      const local = data.models.filter(item => !item.remote_host && !item.remote_model && !/:cloud(?:-|$)/i.test(item.name))
+      return { names: local.map(item => item.name).sort(), sizes: Object.fromEntries(local.filter(item => item.size !== undefined).map(item => [item.name, item.size!])) }
     }
     const urls = { groq: 'https://api.groq.com/openai/v1/models', claude: 'https://api.anthropic.com/v1/models', openai: 'https://api.openai.com/v1/models' }
     const headers = provider === 'claude' ? claudeHeaders(key!) : { Authorization: 'Bearer ' + key }
@@ -56,7 +57,7 @@ export class AIProviderConfiguration {
       const data = z.object({ data: z.array(z.object({ id: z.string().max(160) })), has_more: z.boolean().optional(), last_id: z.string().nullable().optional() })
         .parse(await requestJson(fetcher, url, { headers, signal: this.controller.signal }, 15_000))
       models.push(...data.data.map(item => item.id))
-      if (provider !== 'claude' || !data.has_more) return [...new Set(models)].sort()
+      if (provider !== 'claude' || !data.has_more) return { names: [...new Set(models)].sort() }
       if (!data.last_id || !/^[a-zA-Z0-9_.:-]{1,160}$/.test(data.last_id) || cursors.has(data.last_id)) throw new Error('The provider returned an invalid model catalog cursor. Retry loading models.')
       cursors.add(data.last_id); url = urls.claude + '?after_id=' + encodeURIComponent(data.last_id)
     }
@@ -92,8 +93,8 @@ export class AIProviderConfiguration {
       }
       if (command.type === 'models') {
         if (command.provider !== 'ollama' && !command.cloudConsent) throw new Error('Confirm cloud processing before contacting this provider.')
-        const models = await this.models(command.provider, this.fetcher(command.provider))
-        return { view: this.settings.view(), models, message: models.length ? (command.provider === 'ollama' ? 'Ollama is installed and running. Downloaded local models are listed.' : 'Available models loaded. Test your selection to confirm generation support.') : 'No models are available. For Ollama, run ollama pull <model-name>, then reload models.' }
+        const catalog = await this.models(command.provider, this.fetcher(command.provider))
+        return { view: this.settings.view(), models: catalog.names, modelSizes: catalog.sizes, message: catalog.names.length ? (command.provider === 'ollama' ? 'Ollama is installed and running. Downloaded local models are listed.' : 'Available models loaded. Test your selection to confirm generation support.') : 'No models are available. For Ollama, run ollama pull <model-name>, then reload models.' }
       }
       const selection = command.selection
       if (selection.provider !== 'ollama' && !selection.cloudConsent) throw new Error('Confirm transcript sharing with this provider before testing or saving.')

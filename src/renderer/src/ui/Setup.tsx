@@ -101,7 +101,6 @@ export function Setup({
         </span>
         <span>Vinxa · Setup and consent</span>
         <ModeBadge snapshot={snapshot} />
-        <button type="button" className="icon-button" aria-label="Close consent dialog" disabled={busy} onClick={() => void command({ type: 'cancel' })}>×</button>
       </header>
       <div className="setup-content">
         <p className="eyebrow">BEFORE YOU BEGIN</p>

@@ -85,8 +85,8 @@ class SpeechEngine:
                  cache_dir: str | Path | None = None, cpu_threads: int = 4,
                  local_files_only: bool = False, model_path: str | Path | None = None,
                  hotwords: str | None = None):
-        if model not in ("base.en", "base", "small", "tiny.en", "large-v3"):
-            raise ValueError("Supported models are base.en, base, small, large-v3 and optional tiny.en")
+        if model not in ("base.en", "base", "small", "tiny.en", "medium", "large-v3"):
+            raise ValueError("Supported models are base.en, base, small, medium, large-v3 and optional tiny.en")
         if cpu_threads < 1:
             raise ValueError("CPU thread count must be positive")
         self.model_name = model
@@ -128,7 +128,7 @@ class SpeechEngine:
             cached = self.cache_dir / f"models--Systran--faster-whisper-{self.model_name}" / "snapshots"
             if not self.local_files_only and not cached.exists():
                 estimated_bytes = {"tiny.en": 100, "base.en": 200, "base": 200, "small": 600,
-                                   "large-v3": 4000}[self.model_name] * 1024 * 1024
+                                   "medium": 2000, "large-v3": 4000}[self.model_name] * 1024 * 1024
                 try:
                     free_space = shutil.disk_usage(self.cache_dir).free
                 except OSError as error:

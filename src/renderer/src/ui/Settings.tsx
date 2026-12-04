@@ -221,8 +221,8 @@ function GeneralSettings({
 }
 
 
-export function Settings({ snapshot, command, busy, tab = 'general', onTabChange }: {
-  snapshot: Phase2Snapshot; command: CommandHandler; busy: boolean; tab?: SettingsTab; onTabChange?(tab: SettingsTab): void
+export function Settings({ snapshot, command, busy, tab = 'general', notifications, onTabChange }: {
+  snapshot: Phase2Snapshot; command: CommandHandler; busy: boolean; tab?: SettingsTab; notifications?: React.ReactNode; onTabChange?(tab: SettingsTab): void
 }) {
   const [localTab, setLocalTab] = useState<SettingsTab>(tab)
   const active = onTabChange ? tab : localTab
@@ -247,6 +247,7 @@ export function Settings({ snapshot, command, busy, tab = 'general', onTabChange
         {id==='general' && <GeneralSettings snapshot={snapshot} command={command} busy={busy}/>}
         {id==='transcription' && (demo ? <p className="panel notice">Transcription settings are available in a real recording profile.</p> : <SpeechSettings/>)}
         {id==='ai' && <AISettings demo={demo}/>}
+        {id==='notifications' && notifications}
         {id==='storage' && (demo ? <p className="panel notice">Storage and privacy controls are available in a real recording profile.</p> : <div className="storage-settings"><WorkspaceSettings/><EncryptionSettings/><PrivacyStatus snapshot={snapshot} command={command}/><WorkspaceSettings section="reset"/></div>)}
       </ModuleLoadingScope>}
     </section>)}

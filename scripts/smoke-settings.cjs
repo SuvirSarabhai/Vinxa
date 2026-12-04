@@ -24,9 +24,9 @@ async function main(){
     const page=await desktop.firstWindow();page.on('pageerror',error=>errors.push(error.message))
     await page.getByRole('button',{name:'Settings',exact:true}).click()
     const nav=page.getByRole('navigation',{name:'Main navigation'})
-    assert.deepEqual((await nav.getByRole('button').allTextContents()).map(text=>text.trim()),['Home','Meetings','Ask Vinxa','Tools','Settings','Help'])
+    assert.deepEqual((await nav.getByRole('button').allTextContents()).map(text=>text.trim()),['Home','Meetings','Actions','Teams','Ask Vinxa','Tools','Settings','Help'])
     const tabs=page.getByRole('tablist',{name:'Settings categories'})
-    assert.deepEqual(await tabs.getByRole('tab').allTextContents(),['General','Transcription','AI & Notes','Storage & Privacy'])
+    assert.deepEqual(await tabs.getByRole('tab').allTextContents(),['General','Transcription','AI & Notes','Notifications','Storage & Privacy'])
     await page.getByRole('heading',{name:'Recording folder',exact:true}).waitFor()
     await page.getByLabel('Start shortcut',{exact:true}).fill('Ctrl+Alt+K')
     await select(page,'Transcription');await select(page,'General')
@@ -59,7 +59,12 @@ async function main(){
     await page.getByRole('button',{name:'Cancel replacement',exact:true}).click()
     await page.getByLabel('Speech mode',{exact:true}).selectOption('offline')
     await page.getByRole('switch',{name:'Use base live and small after Stop'}).uncheck()
-    assert.equal(await page.locator('.model-choice').count(),5)
+    assert.equal(await page.locator('.model-choice').count(),6)
+    const modelLibrary=page.getByRole('region',{name:'Local model library'})
+    await modelLibrary.getByRole('button',{name:'About Medium multilingual',exact:true}).focus()
+    await page.getByRole('tooltip').getByText(/Generally more capable than Small/).waitFor()
+    await modelLibrary.getByRole('button',{name:'About Medium multilingual',exact:true}).press('Escape')
+    assert.equal(await page.getByRole('tooltip').count(),0)
     const models=(await page.evaluate(()=>window.vinxaPhase5.request({type:'overview'}))).speechModels
     for(const model of models)assert.equal(await page.locator(`input[name="local-speech-model"][value="${model.id}"]`).isDisabled(),!model.installed)
     assert.equal(await page.getByLabel('VAD onset',{exact:true}).isVisible(),false)
@@ -78,7 +83,7 @@ async function main(){
     assert.equal(await page.getByRole('tab',{name:'Transcription',exact:true}).getAttribute('aria-selected'),'true')
     for(const width of [1280,900]){
       await desktop.evaluate(({BrowserWindow},width)=>BrowserWindow.getAllWindows()[0].setContentSize(width,760),width)
-      for(const tab of ['General','Transcription','AI & Notes','Storage & Privacy']){
+      for(const tab of ['General','Transcription','AI & Notes','Notifications','Storage & Privacy']){
         await select(page,tab)
         assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false,tab+' at '+width)
       }

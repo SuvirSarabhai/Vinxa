@@ -50,7 +50,7 @@ export const librarySchema = z.object({
   stats: z.object({ totalMeetings: timestamp, pendingActions: timestamp }).strict()
 }).strict()
 export type LibraryData = z.infer<typeof librarySchema>
-export const speechModelSchema = z.enum(['default', 'tiny.en', 'base.en', 'base', 'small', 'large-v3'])
+export const speechModelSchema = z.enum(['default', 'tiny.en', 'base.en', 'base', 'small', 'medium', 'large-v3'])
 export const notesSettingsSchema = z.object({
   speechModel: speechModelSchema.default('default'),
   provider: z.enum(['ollama', 'openai']).default('ollama'),

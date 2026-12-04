@@ -24,7 +24,7 @@ function fixture() {
   const prompt = vi.fn(async () => 'fake-secret-key'), open = vi.fn(async (_url: string) => undefined)
   const fetcher = vi.fn<typeof fetch>(async (input, init) => {
     const url = String(input)
-    if (url.endsWith('/tags')) return Response.json({ models: [{ name: 'local' }, { name: 'remote:cloud' }, { name: 'alias', remote_host: 'https://ollama.com' }] })
+    if (url.endsWith('/tags')) return Response.json({ models: [{ name: 'local', size: 4_700_000_000 }, { name: 'remote:cloud', size: 9_000_000_000 }, { name: 'alias', remote_host: 'https://ollama.com' }] })
     if (url.endsWith('/models')) return Response.json({ data: [{ id: 'model' }] })
     const body = JSON.parse(String(init?.body))
     const format = body.format ?? body.text?.format.schema ?? body.tools?.[0].input_schema ?? JSON.parse(body.messages[0].content.slice(body.messages[0].content.indexOf('{')))
@@ -121,7 +121,9 @@ describe('global provider configuration and secure boundary', () => {
   })
   it('filters remote Ollama models and distinguishes missing local models from service failures', async () => {
     const f = fixture()
-    expect((await f.config.execute({ type: 'models', provider: 'ollama' })).models).toEqual(['local'])
+    const catalog = await f.config.execute({ type: 'models', provider: 'ollama' })
+    expect(catalog.models).toEqual(['local'])
+    expect(catalog.modelSizes).toEqual({ local: 4_700_000_000 })
     await expect(f.config.execute({ type: 'test', selection: { provider: 'ollama', model: 'missing', cloudConsent: false } })).rejects.toThrow('missing')
     f.fetcher.mockRejectedValue(new Error('private network detail'))
     await expect(f.config.execute({ type: 'models', provider: 'ollama' })).rejects.toThrow(/Start Ollama|Install Ollama/)

@@ -8,7 +8,7 @@ export function enterAPIKey(signal: AbortSignal): Promise<string | undefined> {
   return new Promise((resolve, reject) => {
     const child = spawn(join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
       ['-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass', '-File', join(resource, 'ai', 'api-key.ps1')],
-      { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+      { windowsHide: false, stdio: ['ignore', 'pipe', 'ignore'] })
     let output = '', settled = false
     const finish = (key?: string, failed = false): void => {
       if (settled) return

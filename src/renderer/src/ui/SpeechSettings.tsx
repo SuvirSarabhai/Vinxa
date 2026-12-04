@@ -1,6 +1,9 @@
 import { SettingStatus, useAppliedSetting } from './SettingStatus'
 import { SpeechConnectionSettings } from './SpeechConnectionSettings'
 import { SpeechModelLibrary } from './SpeechModelLibrary'
+import { speechModelSize } from '../../../shared/model-sizes'
+import { speechModelCatalog } from '../../../shared/speech-model-catalog'
+import { ModelTooltip } from './ModelTooltip'
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import type { Phase5Result } from '../../../shared/phase5'
@@ -11,7 +14,7 @@ import { LoadingSpinner, useModuleLoading } from './Loading'
 export function SpeechSettings() {
   const [overview, setOverview] = useState<Phase5Result | null>(null)
   const [mode,setMode] = useState<'online'|'offline'>('offline')
-  const [speech, setSpeech] = useState({ twoStage: true, language: 'en' as 'hinglish'|'auto'|'en'|'hi', model: 'base.en' as 'tiny.en'|'base.en'|'base'|'small'|'large-v3', hotwords: '', vadThreshold: .5, vadRelease: .35 })
+  const [speech, setSpeech] = useState({ twoStage: true, language: 'en' as 'hinglish'|'auto'|'en'|'hi', model: 'base.en' as 'tiny.en'|'base.en'|'base'|'small'|'medium'|'large-v3', hotwords: '', vadThreshold: .5, vadRelease: .35 })
   const [loaded, setLoaded] = useState(false)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
@@ -41,13 +44,7 @@ export function SpeechSettings() {
     finally { setBusy(false) }
   }
   const installed = (id:string) => overview?.speechModels?.some(model=>model.id===id&&model.installed) ?? false
-  const models = [
-    {id:'tiny.en',name:'Tiny English',description:'English only · lighter local model'},
-    {id:'base.en',name:'Base English',description:'English only'},
-    {id:'base',name:'Base multilingual',description:'English, Hindi and other supported languages'},
-    {id:'small',name:'Small multilingual',description:'More local processing than Base'},
-    {id:'large-v3',name:'Large v3',description:'Substantially heavier on a CPU laptop'}
-  ] as const
+  const models = speechModelCatalog
   return <div className="speech-settings">
     <SpeechConnectionSettings onModeChange={setMode} />
     <SpeechModelLibrary onModelsChange={speechModels=>setOverview(previous=>previous?{...previous,speechModels}:previous)}/>
@@ -59,10 +56,10 @@ export function SpeechSettings() {
         {mode==='offline' && <>
           <label className="settings-toggle-row"><span><strong>Refine after recording</strong><small>Use Base for live captions and Small for a reviewable refinement after Stop.</small></span>
             <input type="checkbox" role="switch" aria-label="Use base live and small after Stop" checked={speech.twoStage} onChange={e=>setSpeech({...speech,twoStage:e.target.checked})}/></label>
-          {speech.twoStage ? <div className="model-pipeline"><span>Base · live captions <small>{installed('base')?'Installed':'Not installed'}</small></span><span aria-hidden="true">→</span><span>Small · refinement <small>{installed('small')?'Installed':'Not installed'}</small></span></div> :
+          {speech.twoStage ? <div className="model-pipeline"><span>Base · live captions <small>{speechModelSize('base')} · {installed('base')?'Installed':'Not installed'}</small></span><span aria-hidden="true">→</span><span>Small · refinement <small>{speechModelSize('small')} · {installed('small')?'Installed':'Not installed'}</small></span></div> :
             <fieldset className="model-choices"><legend>Local transcription model</legend>{models.map(model=><label key={model.id} className={'model-choice '+(speech.model===model.id?'is-selected':'')}>
               <input type="radio" name="local-speech-model" value={model.id} checked={speech.model===model.id} disabled={!installed(model.id)} onChange={()=>setSpeech(current=>selectSpeechModel(current,model.id))}/>
-              <span><strong>{model.name}</strong><small>{model.description}</small></span><span className={'model-state '+(installed(model.id)?'is-installed':'')}>{installed(model.id)?'Installed':'Not installed'}</span>
+              <span><span className="model-name-line"><strong>{model.name}</strong><ModelTooltip name={model.name} guidance={model.guidance}/></span><small>{speechModelSize(model.id)} · {model.description}</small></span><span className={'model-state '+(installed(model.id)?'is-installed':'')}>{installed(model.id)?'Installed':'Not installed'}</span>
             </label>)}</fieldset>}
           <p className="field-help">Download missing models from the Local model library above, then select one here. Two-stage mode requires both Base multilingual and Small.</p>
         </>}

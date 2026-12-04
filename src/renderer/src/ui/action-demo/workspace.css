@@ -1,0 +1,235 @@
+.demo-work,
+.demo-dialog {
+  color: var(--ink);
+}
+.demo-work {
+  display: grid;
+  align-content: start;
+  gap: 20px;
+  min-width: 0;
+}
+.demo-work h2,
+.demo-dialog h2 {
+  font-size: 19px;
+  margin: 0;
+}
+.demo-work h3,
+.demo-dialog h3 {
+  font-size: 15px;
+  margin: 0;
+}
+.demo-work p,
+.demo-dialog p {
+  margin: 6px 0;
+  color: var(--muted);
+}
+.demo-bar,
+.demo-review,
+.demo-header-tools,
+.demo-dialog header,
+.demo-dialog footer,
+.demo-card article {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.demo-header-tools,
+.demo-dialog header,
+.demo-review {
+  justify-content: space-between;
+}
+.demo-bar > :first-child,
+.demo-card article > :first-child {
+  margin-right: auto;
+}
+.demo-work > button,
+.demo-switch {
+  justify-self: start;
+}
+.demo-work :is(input:not([type='checkbox']), select),
+.demo-dialog :is(input, select, textarea) {
+  min-height: 38px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 12px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+.demo-bar input[type='search'] {
+  flex: 1;
+  min-width: 160px;
+}
+.demo-bar > select {
+  width: auto;
+  max-width: 220px;
+}
+.demo-bar > input[type='search'] {
+  width: auto;
+}
+.demo-switch {
+  display: inline-flex;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  overflow: hidden;
+}
+.demo-switch button {
+  background: var(--surface);
+  border: 0;
+  border-radius: 0;
+}
+.demo-switch button[aria-pressed='true'],
+.demo-pill,
+.demo-review {
+  background: var(--mint);
+  color: var(--ink);
+}
+.demo-review {
+  padding: 16px 20px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+}
+.demo-pill {
+  display: inline-block;
+  border-radius: 999px;
+  padding: 4px 10px;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.demo-table,
+.demo-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  overflow: auto;
+}
+.demo-table table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+}
+.demo-table th,
+.demo-table td,
+.demo-card article {
+  padding: 16px;
+  border-bottom: 1px solid var(--border);
+}
+.demo-table th {
+  color: var(--muted);
+  background: var(--nav);
+  font-size: 12px;
+}
+.demo-table tr:last-child td,
+.demo-card article:last-child {
+  border-bottom: 0;
+}
+.demo-table .demo-title {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  text-align: left;
+  justify-content: flex-start;
+}
+.demo-card > p,
+.demo-empty {
+  padding: 20px;
+}
+.demo-card small {
+  display: block;
+  color: var(--muted);
+}
+.demo-dialog {
+  width: min(480px, 96vw);
+  max-height: 94vh;
+  padding: 24px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface, #fff);
+}
+.demo-dialog::backdrop {
+  background: rgb(12 35 35 / 34%);
+}
+.demo-dialog.demo-drawer {
+  margin: 0 0 0 auto;
+  height: 100vh;
+  max-height: 100vh;
+  border-radius: 0;
+}
+[data-theme='dark'] .demo-dialog {
+  background: #1b3033;
+  --surface: #1b3033;
+}
+.demo-dialog form,
+.demo-dialog label,
+.demo-work > label:not(.check) {
+  display: grid;
+  gap: 8px;
+}
+.demo-dialog form {
+  gap: 18px;
+  margin-top: 22px;
+}
+.demo-dialog header {
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border);
+}
+.demo-dialog footer {
+  margin-top: 16px;
+}
+.demo-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.demo-bell {
+  position: relative;
+}
+.demo-notice {
+  display: grid;
+  gap: 4px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.demo-notice > button {
+  text-align: left;
+}
+.demo-notice .demo-read-toggle {
+  justify-self: start;
+  font-size: 12px;
+  padding: 4px 8px;
+}
+.demo-bell summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px;
+  cursor: pointer;
+}
+.demo-bell > div {
+  position: absolute;
+  z-index: 10;
+  top: 100%;
+  right: 0;
+  display: grid;
+  gap: 8px;
+  width: min(320px, 65vw);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 16px;
+  box-shadow: 0 6px 20px #1233;
+}
+.demo-work blockquote,
+.demo-dialog blockquote {
+  margin: 10px 0;
+  padding: 10px 14px;
+  border-left: 3px solid var(--primary);
+  background: var(--nav);
+}
+.demo-work :focus-visible,
+.demo-bell :focus-visible,
+.demo-dialog :focus-visible {
+  outline: 2px solid var(--focus, #00818b);
+  outline-offset: 2px;
+}

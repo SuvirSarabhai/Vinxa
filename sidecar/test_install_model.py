@@ -3,15 +3,16 @@ import pytest
 from sidecar.install_model import install
 
 
-def test_only_allowlisted_models_and_files_are_acquired(tmp_path):
+@pytest.mark.parametrize('model', ['small', 'medium'])
+def test_only_allowlisted_models_and_files_are_acquired(tmp_path, model):
     calls = []
     def download(**kwargs):
         calls.append(kwargs)
         for file in ('model.bin', 'config.json', 'tokenizer.json'):
             (tmp_path / file).write_text('fixture')
         return str(tmp_path)
-    install('small', tmp_path, download)
-    assert calls[0]['repo_id'] == 'Systran/faster-whisper-small'
+    install(model, tmp_path, download)
+    assert calls[0]['repo_id'] == f'Systran/faster-whisper-{model}'
     assert calls[0]['token'] is False
     assert calls[0]['endpoint'] == 'https://huggingface.co'
     assert '*.py' not in calls[0]['allow_patterns']

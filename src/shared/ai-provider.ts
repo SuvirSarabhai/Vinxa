@@ -33,6 +33,7 @@ export const aiConfigurationCommandSchema = z.discriminatedUnion('type', [
 export type AIConfigurationCommand = z.infer<typeof aiConfigurationCommandSchema>
 export const aiConfigurationResultSchema = z.object({
   view: aiProviderViewSchema, message: z.string(), models: z.array(z.string()).optional(),
+  modelSizes: z.record(z.string(), z.number().int().positive().safe()).optional(),
   draftKey: z.boolean().optional(), tested: z.boolean().optional()
 }).strict()
 export type AIConfigurationResult = z.infer<typeof aiConfigurationResultSchema>

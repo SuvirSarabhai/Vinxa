@@ -63,12 +63,14 @@ export function useSession() {
 
 export function useDuration(snapshot: Phase2Snapshot): string {
   const [now, setNow] = useState(Date.now())
-  const running = snapshot.startedAtMs != null && snapshot.endedAtMs == null
+  const running = snapshot.state === 'recording' && snapshot.startedAtMs != null && snapshot.endedAtMs == null
   useEffect(() => {
     if (!running) return
     setNow(Date.now())
     const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
   }, [running, snapshot.startedAtMs])
-  return timestamp(snapshot.startedAtMs == null ? 0 : (snapshot.endedAtMs ?? now) - snapshot.startedAtMs)
+  return timestamp(snapshot.state === 'paused' && snapshot.pauses.at(-1)?.endMs === null
+    ? snapshot.pauses.at(-1)!.startMs
+    : snapshot.startedAtMs == null ? 0 : (snapshot.endedAtMs ?? now) - snapshot.startedAtMs)
 }

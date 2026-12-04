@@ -1725,3 +1725,8 @@ button[aria-busy="true"] { cursor:progress; }
 .model-download-row .field-help { margin: 6px 0 0; }
 .model-download-row > button, .model-download-row > .model-state { flex-shrink: 0; }
 @media (max-width: 700px) { .model-download-row { align-items: flex-start; flex-direction: column; gap: 12px; } }
+.model-name-line { display: inline-flex; align-items: center; gap: 8px; }
+.model-tooltip { position: relative; display: inline-flex; vertical-align: middle; }
+.settings-page .model-tooltip-trigger { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; min-height: 0; padding: 0; border: 1px solid var(--border); border-radius: 50%; font-size: 12px; font-weight: 600; color: var(--muted); cursor: help; }
+.model-tooltip-content { position: absolute; z-index: 40; inset-block-start: calc(100% + 8px); inset-inline-start: -100px; width: min(310px, 60vw); padding: 14px 16px; border: 1px solid var(--border); border-radius: 10px; background: var(--nav); color: var(--ink); box-shadow: 0 8px 24px #0002; font-size: 13px; font-weight: 400; line-height: 1.6; white-space: normal; }
+.model-tooltip-content > strong { display: block; margin-bottom: 5px; }

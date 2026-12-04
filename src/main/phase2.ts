@@ -326,7 +326,8 @@ export function installPhase2(
     if (setup && !setup.isDestroyed()) { if (setup.isMinimized()) setup.restore(); setup.show(); setup.focus(); return }
     setup = createWindow('setup', {
       title: 'Vinxa — Setup and Consent', width: 660, height: Math.min(860, screen.getPrimaryDisplay().workAreaSize.height - 30),
-      minWidth: 500, minHeight: 440, alwaysOnTop: true, parent: library, modal: true, frame: false
+      minWidth: 500, minHeight: 440, alwaysOnTop: true, parent: library, modal: true, frame: true,
+      titleBarStyle: 'default', autoHideMenuBar: true
     })
     enableMicrophoneDiscovery(setup, () => !disposed && controller.getState() === 'awaiting-consent')
     setup.once('ready-to-show', () => {

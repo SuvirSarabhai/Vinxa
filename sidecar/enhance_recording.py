@@ -26,7 +26,7 @@ def parent_closed():
 
 def enhance(request, model_factory=None, progress=lambda *_: None):
     model_name = request['model']
-    if model_name not in (('tiny.en', 'base.en', 'base', 'small', 'large-v3') if request.get('importAudio') else ('small.en', 'small')):
+    if model_name not in (('tiny.en', 'base.en', 'base', 'small', 'medium', 'large-v3') if request.get('importAudio') else ('small.en', 'small')):
         raise ValueError('Enhancement requires small.en or small')
     if not request.get('inputs') or set(request['inputs']) - {'mic', 'system'}:
         raise ValueError('Invalid saved audio sources')
