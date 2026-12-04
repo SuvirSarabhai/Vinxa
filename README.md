@@ -221,7 +221,7 @@ and use headphones for the simultaneous test. No video is saved.
 
 ## Meeting-app audio capture (AUD-12)
 
-Recording Setup offers **Meeting app only** (default) and the original **All system audio** fallback. Build the native Windows helper with `pnpm audio:build` before development use; meeting mode requires Windows build 20348+. Select the meeting app and review its capture scope before confirming consent. A separate Vinxa Chrome/Edge profile excludes your normal browser profile, but **all tabs in the selected browser tree are captured**, including a second tab in that dedicated profile. Videos and other audio inside the selected app are also included. See the [helper choice, build and limitations](docs/aud12/implementation.md) and [exact validation results / untested real-call cases](docs/aud12/test-results.md).
+Recording Setup offers **All system audio** (default), **Selected app**, and **One browser tab**. No meeting is required and you join calls normally in your existing browser or app. Select an open Chrome, Brave, Edge, Zoom or Teams process without needing an active call or audio session. Selected-app browser capture includes its process tree and can contain multiple tabs/windows; the browser-native tab picker isolates one chosen tab. Choose Chrome, Brave or Edge and Open browser; pairing is automatic and no extension is required. See [audio-source setup](docs/audio-source-selection.md). Native app capture requires Windows build 20348+ and the bundled helper. All-system audio remains available independently of app discovery. Existing app-capture retries can fall back to all system audio with a warning.
 
 ## Scripts
 

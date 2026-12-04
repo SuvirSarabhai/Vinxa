@@ -7,6 +7,8 @@ electronFuses:
   onlyLoadAppFromAsar: true
 productName: Vinxa Desktop
 extraFiles:
+  - from: browser-extension
+    to: browser-extension
   - from: scripts/uninstall-and-delete-data.cmd
     to: Uninstall-and-delete-data.cmd
 directories:
@@ -16,6 +18,8 @@ files:
   - out/**/*
   - package.json
 extraResources:
+  - from: resources/tab-capture
+    to: tab-capture
   - from: resources/ai/api-key.ps1
     to: ai/api-key.ps1
   - from: build/meeting-audio

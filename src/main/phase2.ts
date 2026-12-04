@@ -1,3 +1,7 @@
+import { browserTab } from './audio/browser-tab'
+import { enableMicrophoneDiscovery } from './audio/microphone-discovery'
+import { openTabBrowser } from './audio/tab-browser'
+import { tabBrowserSchema } from '../shared/meeting-audio'
 import { SpeechConnection } from './speech-connection'
 import { createDeepgramBackend } from './deepgram-backend'
 import { app, BrowserWindow, clipboard, dialog, globalShortcut, ipcMain, Menu, nativeImage, screen, powerMonitor } from 'electron'
@@ -95,7 +99,7 @@ export function installPhase2(
   const consentPrompt = new RecordingConsentPrompt(controller, async config => {
     if (!setup || setup.isDestroyed()) return false
     const sources = [config.microphoneEnabled && 'microphone', config.systemAudioEnabled &&
-      (config.captureMode === 'system' ? 'all system audio' : 'meeting audio')].filter(Boolean).join(' + ')
+      (config.captureMode === 'tab' ? 'one browser tab' : config.captureMode === 'meeting' ? 'selected app audio' : 'all system audio')].filter(Boolean).join(' + ')
     let notes = ''
     try { notes = ' Notes: ' + aiProviderLabels[settings.read<AISelection>('ai').provider] + '.' } catch { /* Generic consent copy remains available. */ }
     const result = await dialog.showMessageBox(setup, {
@@ -165,7 +169,8 @@ export function installPhase2(
       ...session, error: session.error ?? commandError, busy: session.busy || settings.busy,
       revision, ready, hotkeys: { ...hotkeys }, activeHotkeys: shortcuts.active(),
       hotkeyErrors: [...hotkeyErrors], collapsed, opacity, engine, meetingAudio: meetingAudioStatus(),
-      microphone: vinxaMicrophone.snapshot(), microphoneDisclosure, runtimeSettings: settings.snapshot(theme)
+      microphone: vinxaMicrophone.snapshot(), microphoneDisclosure, runtimeSettings: settings.snapshot(theme),
+      overlayFullscreen: !!overlay && !overlay.isDestroyed() && overlay.isFullScreen()
     }
   }
 
@@ -309,7 +314,8 @@ export function installPhase2(
         if (overlay && !overlay.isDestroyed() && !collapsed && overlay.getContentBounds().height < 360) overlaySize()
       })
     })
-    overlay.on('leave-full-screen', overlaySize)
+    overlay.on('enter-full-screen', publish)
+    overlay.on('leave-full-screen', () => { overlaySize(); publish() })
     overlay.on('minimize', () => { dragOrigin = undefined })
     overlay.on('hide', () => { dragOrigin = undefined })
     overlay.on('closed', () => { overlay = undefined; overlayLoaded = false; dragOrigin = undefined })
@@ -322,6 +328,7 @@ export function installPhase2(
       title: 'Vinxa — Setup and Consent', width: 660, height: Math.min(860, screen.getPrimaryDisplay().workAreaSize.height - 30),
       minWidth: 500, minHeight: 440, alwaysOnTop: true, parent: library, modal: true, frame: false
     })
+    enableMicrophoneDiscovery(setup, () => !disposed && controller.getState() === 'awaiting-consent')
     setup.once('ready-to-show', () => {
       if (!disposed && controller.snapshot().state === 'awaiting-consent') { setup?.show(); setup?.focus() }
     })
@@ -360,6 +367,16 @@ export function installPhase2(
           if (controller.snapshot().state === 'idle') setup?.close()
           break
         case 'show-overlay': showOverlay(); break
+        case 'overlay-window':
+          if (overlay && !overlay.isDestroyed()) {
+            if (command.action === 'minimize') overlay.minimize()
+            else if (command.action === 'close') { overlayWanted = false; overlay.hide() }
+            else {
+              if (!overlay.isFullScreen()) collapsed = false
+              overlay.setFullScreen(!overlay.isFullScreen())
+            }
+          }
+          break
         case 'open-library': openLibrary(); break
         case 'collapse':
           if (!collapsed) rememberExpandedHeight()
@@ -414,6 +431,7 @@ export function installPhase2(
   ipcMain.handle(phase2Channels.command, async (event, payload: unknown) => {
     trusted(event)
     const command = phase2CommandSchema.parse(payload)
+    if (command.type === 'overlay-window' && event.senderFrame !== overlay?.webContents.mainFrame) throw new Error('Overlay controls must come from the overlay.')
     if (['consent-ack', 'confirm', 'cancel', 'copy-announcement'].includes(command.type) && event.senderFrame !== setup?.webContents.mainFrame) {
       throw new Error('This action must come from the consent window.')
     }
@@ -449,7 +467,13 @@ export function installPhase2(
   }
   ipcMain.handle(meetingAudioChannels.discover, async event => {
     authorizeMeetingAudio(event)
-    return discoverMeetingAudio()
+    const tabConnection = await browserTab.connection()
+    try { return { ...await discoverMeetingAudio(), tabConnection } }
+    catch { return { supported: false, reason: 'App discovery unavailable. All system audio and browser tabs are available.', candidates: [], tabConnection } }
+  })
+  ipcMain.handle(meetingAudioChannels.openTab, async (event, value: unknown) => {
+    authorizeMeetingAudio(event)
+    await openTabBrowser(tabBrowserSchema.parse(value))
   })
   ipcMain.handle(meetingAudioChannels.launch, async (event, payload: unknown) => {
     authorizeMeetingAudio(event)
@@ -498,6 +522,8 @@ export function installPhase2(
     unsubscribeEngine?.()
     unsubscribeMeetingAudio()
     unsubscribeMicrophone()
+    browserTab.close()
+    ipcMain.removeHandler(meetingAudioChannels.openTab)
     ipcMain.removeHandler(meetingAudioChannels.discover)
     ipcMain.removeHandler(meetingAudioChannels.launch)
     shortcuts.dispose()

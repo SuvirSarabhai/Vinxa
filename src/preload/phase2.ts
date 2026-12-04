@@ -1,4 +1,5 @@
 import { ipcRenderer } from 'electron'
+import { tabBrowserSchema } from '../shared/meeting-audio'
 import { z } from 'zod'
 import { overlayDragSchema, phase2Channels, phase2CommandSchema, phase2SnapshotSchema } from '../shared/phase2'
 import type { Phase2Api } from '../shared/phase2'
@@ -12,6 +13,9 @@ export function createPhase2Api(): Phase2Api {
     },
     async discoverMeetingAudio() {
       return meetingAudioDiscoverySchema.parse(await ipcRenderer.invoke(meetingAudioChannels.discover))
+    },
+    async openTabBrowser(browser) {
+      await ipcRenderer.invoke(meetingAudioChannels.openTab, tabBrowserSchema.parse(browser))
     },
     async launchMeetingBrowser(browser, url) {
       return meetingTargetSchema.parse(await ipcRenderer.invoke(meetingAudioChannels.launch, meetingBrowserRequestSchema.parse({ browser, url })))

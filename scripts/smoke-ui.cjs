@@ -11,7 +11,7 @@ async function waitForOverlay(desktop, predicate) {
   for (let attempt = 0; attempt < 60; attempt++) {
     const state = await desktop.evaluate(({ BrowserWindow }) => {
       const window = BrowserWindow.getAllWindows().find((entry) => entry.getTitle() === 'Vinxa Transcript')
-      return { minimized: window.isMinimized(), maximized: window.isMaximized(), visible: window.isVisible(),
+      return { minimized: window.isMinimized(), maximized: window.isMaximized(), fullscreen: window.isFullScreen(), visible: window.isVisible(),
         bounds: window.getBounds(), content: window.getContentBounds(), minimum: window.getMinimumSize() }
     })
     latest = state
@@ -143,6 +143,13 @@ async function main() {
       true
     )
     assert.equal((await page.evaluate(() => window.vinxaPhase2.snapshot())).segments.length, 0)
+    await setup.getByRole('button',{name:'Refresh microphones',exact:true}).click()
+    const micOptions=await setup.getByLabel('Recording microphone').locator('option').allTextContents()
+    assert.ok(micOptions.length>1,'Connected microphones should be listed before recording consent')
+    assert.ok(micOptions.some(name=>/microphone|headset/i.test(name)))
+    const denied=await setup.evaluate(async()=>{try{const stream=await navigator.mediaDevices.getUserMedia({audio:true});stream.getTracks().forEach(track=>track.stop());return false}catch(error){return error.name==='NotAllowedError'}})
+    assert.equal(denied,true,'Discovery must not grant microphone capture before consent')
+    pass('real microphone options before consent; unauthorized capture remains denied')
     await setup.screenshot({ path: join(artifacts, 'setup-consent.png'), fullPage: true })
     await desktop.evaluate(({ BrowserWindow }) =>
       BrowserWindow.getAllWindows()
@@ -218,7 +225,7 @@ async function main() {
         framed: window.getBounds().height > window.getContentBounds().height }
     })
     assert.deepEqual(nativeControls, { minimize: true, maximize: true, close: true, framed: true })
-    await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((window) => window.getTitle() === 'Vinxa Transcript').minimize())
+    await overlay.getByRole('button',{name:'Minimize overlay',exact:true}).click()
     await waitForOverlay(desktop, (state) => state.minimized)
     await page.getByRole('button', { name: 'Show overlay', exact: true }).click()
     await waitForOverlay(desktop, (state) => !state.minimized && state.visible)
@@ -226,7 +233,11 @@ async function main() {
     await waitForOverlay(desktop, (state) => state.maximized)
     await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((window) => window.getTitle() === 'Vinxa Transcript').unmaximize())
     await waitForOverlay(desktop, (state) => !state.maximized)
-    await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((window) => window.getTitle() === 'Vinxa Transcript').close())
+    await overlay.getByRole('button',{name:'Full screen overlay',exact:true}).click()
+    await waitForOverlay(desktop,state=>state.fullscreen)
+    await overlay.getByRole('button',{name:'Exit full screen',exact:true}).click()
+    await waitForOverlay(desktop,state=>!state.fullscreen)
+    await overlay.getByRole('button',{name:'Close overlay',exact:true}).click()
     await waitForOverlay(desktop, (state) => !state.visible)
     assert.equal((await page.evaluate(() => window.vinxaPhase2.snapshot())).state, 'recording')
     await page.getByRole('button', { name: 'Pause', exact: true }).click()

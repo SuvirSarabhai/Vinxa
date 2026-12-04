@@ -44,6 +44,7 @@ export const phase2CommandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('select-microphone'), deviceId: z.string().min(1).max(512) }).strict(),
   z.object({ type: z.literal('stop') }).strict(),
   z.object({ type: z.literal('show-overlay') }).strict(),
+  z.object({ type: z.literal('overlay-window'), action: z.enum(['minimize', 'close', 'fullscreen']) }).strict(),
   z.object({ type: z.literal('open-library') }).strict(),
   z.object({ type: z.literal('collapse') }).strict(),
   z.object({ type: z.literal('opacity'), value: z.number().min(0.5).max(1) }).strict(),
@@ -84,6 +85,7 @@ export const phase2SnapshotSchema = sessionSnapshotSchema.extend({
   activeHotkeys: z.array(z.string()),
   hotkeyErrors: z.array(z.string()),
   collapsed: z.boolean(),
+  overlayFullscreen: z.boolean().optional(),
   opacity: z.number().min(0.5).max(1),
   engine: recordingEngineSchema,
   meetingAudio: meetingAudioStatusSchema.optional(),
@@ -100,6 +102,7 @@ export type HotkeyAction = keyof Hotkeys
 export interface Phase2Api {
   acknowledgeConsent(config: RecordingConfig): Promise<{ sessionId: string; token: string } | null>
   discoverMeetingAudio(): Promise<MeetingAudioDiscovery>
+  openTabBrowser(browser: 'chrome' | 'brave' | 'edge'): Promise<void>
   launchMeetingBrowser(browser: 'chrome' | 'edge', url: string): Promise<MeetingTarget>
   dragOverlay(phase: OverlayDragPhase): void
   command(command: Phase2Command): Promise<void>

@@ -23,7 +23,7 @@ const processSchema = z.object({ pid: z.number().int().positive(), parent: z.num
 type ProcessInfo = z.infer<typeof processSchema>
 const dedicatedPids = new Set<number>()
 const labels: Record<MeetingTarget['name'], string> = {
-  'ms-teams.exe': 'Teams', 'teams.exe': 'Teams (classic)', 'zoom.exe': 'Zoom', 'chrome.exe': 'Chrome', 'msedge.exe': 'Edge'
+  'ms-teams.exe': 'Teams', 'teams.exe': 'Teams (classic)', 'zoom.exe': 'Zoom', 'chrome.exe': 'Chrome', 'msedge.exe': 'Edge', 'brave.exe': 'Brave'
 }
 export function meetingCandidates(processes: ProcessInfo[], dedicated: ReadonlySet<number> = dedicatedPids): MeetingTarget[] {
   const byPid = new Map(processes.map(p => [p.pid, p]))
@@ -43,10 +43,10 @@ export function meetingCandidates(processes: ProcessInfo[], dedicated: ReadonlyS
   const candidates: MeetingTarget[] = []
   for (const [pid, group] of groups) {
     const root = byPid.get(pid)!
-    const browser = root.name === 'chrome.exe' || root.name === 'msedge.exe'
-    const title = group.find(p => /\b(meet|teams|zoom)\b/i.test(p.title))?.title ?? root.title
+    const browser = /^(chrome|msedge|brave)\.exe$/.test(root.name)
+    const title = group.find(p => p.title)?.title ?? root.title
     const isolated = dedicated.has(pid)
-    if (browser && !isolated && !/\b(meet|teams|zoom)\b/i.test(title)) continue
+    // Existing browsers remain selectable before a call or audio session starts.
     candidates.push({ id: `${root.name}:${pid}:${root.created}`, pid, name: root.name, title,
       active: group.some(p => p.active), dedicated: isolated,
       label: `${labels[root.name]}${browser ? isolated ? ' (Vinxa profile — all tabs)' : ' (all tabs)' : ''}` })
@@ -57,7 +57,7 @@ export function reconnectMeetingTarget(selected: MeetingTarget, candidates: Meet
   const original = candidates.find(item => item.id === selected.id)
   if (original || selected.dedicated) return original
   const matching = candidates.filter(item => item.name === selected.name && item.dedicated === selected.dedicated &&
-    (!item.name.match(/chrome|msedge/) || item.title === selected.title))
+    (!item.name.match(/chrome|msedge|brave/) || item.title === selected.title))
   return matching.length === 1 ? matching[0] : undefined
 }
 export async function discoverMeetingAudio(): Promise<MeetingAudioDiscovery> {

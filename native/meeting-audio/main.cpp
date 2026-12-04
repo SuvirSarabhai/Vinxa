@@ -85,7 +85,7 @@ static void listProcesses() {
         const auto& p = pair.second;
         // Only return supported families. Keep their children for ancestry/session matching.
         std::wstring name = p.name; std::transform(name.begin(), name.end(), name.begin(), towlower);
-        if (name != L"ms-teams.exe" && name != L"teams.exe" && name != L"zoom.exe" && name != L"chrome.exe" && name != L"msedge.exe") continue;
+        if (name != L"ms-teams.exe" && name != L"teams.exe" && name != L"zoom.exe" && name != L"chrome.exe" && name != L"msedge.exe" && name != L"brave.exe") continue;
         if (!first) std::cout << ","; first = false;
         std::cout << "{\"pid\":" << p.pid << ",\"parent\":" << p.parent << ",\"created\":\"" << p.created << "\",\"name\":" << json(name) << ",\"title\":" << json(p.title) << ",\"active\":" << (p.active ? "true" : "false") << "}";
     }
