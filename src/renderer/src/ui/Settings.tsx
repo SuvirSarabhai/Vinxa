@@ -3,8 +3,14 @@ import type { FormEvent } from 'react'
 import { defaultHotkeys, hotkeysSchema } from '../../../shared/phase2'
 import type { Hotkeys, Phase2Snapshot } from '../../../shared/phase2'
 import { SettingStatus } from './SettingStatus'
+import { ModuleLoadingScope } from './Loading'
 import { Icon } from './Icon'
-import { PrivacyStatus } from './PrivacyStatus'
+import { SpeechSettings } from './SpeechSettings'
+import { AISettings } from './AISettings'
+import { MeetingDetectionSettings } from './MeetingDetectionSettings'
+import { EncryptionSettings } from './EncryptionSettings'
+import { settingsTabs, type SettingsTab } from './settings-navigation'
+import { PrivacyStatus, MicrophoneReplacement } from './PrivacyStatus'
 import { WorkspaceSettings } from './WorkspaceSettings'
 import { RecordingFolder } from './RecordingFolder'
 import type { CommandHandler } from './session'
@@ -61,7 +67,7 @@ export function OpacitySetting({ snapshot, command }: { snapshot: Phase2Snapshot
   )
 }
 
-export function Settings({
+function GeneralSettings({
   snapshot,
   command,
   busy
@@ -88,14 +94,14 @@ export function Settings({
     setSaved(await command({ type: 'hotkeys', value: result.data }))
   }
   return (
-    <><p className="muted">Speech models are in Transcription. Notes providers are in AI Provider.</p><div className="settings-layout">
+    <div className="general-settings">
       <section className="panel settings-main">
         <div className="section-heading">
           <span className="icon-tile">
             <Icon name="settings" />
           </span>
           <div>
-            <h2>Global keyboard shortcuts</h2><SettingStatus name="hotkeys" />
+            <h2>Global keyboard shortcuts</h2><SettingStatus quiet name="hotkeys" />
             <p className="muted">Control your session from any application.</p>
           </div>
         </div>
@@ -178,12 +184,12 @@ export function Settings({
           </div>
         </div>
       </section>
-      <aside className="settings-aside">
-        <section className="panel"><h2>Vinxa Microphone</h2><MicrophoneControl snapshot={snapshot} command={command} /><MicrophoneDisclosure /></section>
+      <div className="settings-secondary">
+        <section className="panel"><h2>Vinxa Microphone</h2><MicrophoneControl snapshot={snapshot} command={command} /><MicrophoneDisclosure /><MicrophoneReplacement snapshot={snapshot} command={command}/></section>
         <section className="panel">
           <h2>Floating overlay</h2>
           <p className="muted">Always on top, with room for your meeting.</p>
-          <OpacitySetting snapshot={snapshot} command={command} /><SettingStatus name="opacity" />
+          <OpacitySetting snapshot={snapshot} command={command} /><SettingStatus quiet name="opacity" />
           <button
             className="full-width"
             disabled={!snapshot.ready}
@@ -201,21 +207,48 @@ export function Settings({
           <span className="icon-tile">
             <Icon name="shield" />
           </span>
-          <h2>On this device</h2>
-          <p className="muted">{snapshot.engine.message}</p>
+          <h2>Appearance</h2>
+          <p className="muted">Choose a comfortable look for your workspace.</p>
           <div className="setting-readout">
             <span>Appearance</span>
             <select aria-label="Appearance" value={snapshot.runtimeSettings?.theme ?? 'light'} onChange={event => void command({ type: 'appearance', value: event.target.value as 'light'|'dark'|'system' })}><option value="light">Light</option><option value="dark">Dark</option><option value="system">System</option></select>
           </div>
-          <div className="setting-readout">
-            <SettingStatus name="appearance" /><span>Processing</span>
-            <strong>{snapshot.mode === 'demo' ? 'Written sample' : snapshot.mode === 'online' ? 'Deepgram online speech' : 'Offline speech'}</strong>
-          </div>
-          <p className="field-help">
-            Both speech modes save transcripts and separate audio files on this laptop. Online speech also sends selected audio to Deepgram.
-          </p>
+          <SettingStatus quiet name="appearance" />
         </section>
-      </aside>
-    </div>{snapshot.mode !== 'demo' && <><PrivacyStatus snapshot={snapshot} command={command}/><WorkspaceSettings/><RecordingFolder/></>}</>
+      </div>
+    {snapshot.mode !== 'demo' && <RecordingFolder/>}<MeetingDetectionSettings demo={snapshot.mode === 'demo'}/></div>
   )
+}
+
+
+export function Settings({ snapshot, command, busy, tab = 'general', onTabChange }: {
+  snapshot: Phase2Snapshot; command: CommandHandler; busy: boolean; tab?: SettingsTab; onTabChange?(tab: SettingsTab): void
+}) {
+  const [localTab, setLocalTab] = useState<SettingsTab>(tab)
+  const active = onTabChange ? tab : localTab
+  const [visited, setVisited] = useState<Set<SettingsTab>>(() => new Set([tab]))
+  useEffect(() => { setVisited(previous => previous.has(active) ? previous : new Set([...previous, active])) }, [active])
+  const select = (next: SettingsTab) => { setVisited(previous => new Set([...previous, next])); onTabChange ? onTabChange(next) : setLocalTab(next) }
+  const demo = snapshot.mode === 'demo'
+  return <div className="settings-page">
+    <div className="settings-tabs" role="tablist" aria-label="Settings categories">
+      {settingsTabs.map(({id,label},index) => <button key={id} type="button" role="tab" id={'settings-tab-'+id}
+        aria-selected={active===id} aria-controls={'settings-panel-'+id} tabIndex={active===id?0:-1}
+        onClick={() => select(id)} onKeyDown={event => {
+          if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return
+          event.preventDefault()
+          const next=event.key==='Home'?0:event.key==='End'?settingsTabs.length-1:(index+(event.key==='ArrowRight'?1:-1)+settingsTabs.length)%settingsTabs.length
+          select(settingsTabs[next].id); (event.currentTarget.parentElement?.children[next] as HTMLButtonElement)?.focus()
+        }}>{label}</button>)}
+    </div>
+    {settingsTabs.map(({id,description}) => <section key={id} role="tabpanel" id={'settings-panel-'+id}
+      aria-labelledby={'settings-tab-'+id} hidden={active!==id} className="settings-tab-content">
+      {(visited.has(id)||active===id) && <ModuleLoadingScope enabled={active===id}><p className="settings-introduction">{description}</p>
+        {id==='general' && <GeneralSettings snapshot={snapshot} command={command} busy={busy}/>}
+        {id==='transcription' && (demo ? <p className="panel notice">Transcription settings are available in a real recording profile.</p> : <SpeechSettings/>)}
+        {id==='ai' && <AISettings demo={demo}/>}
+        {id==='storage' && (demo ? <p className="panel notice">Storage and privacy controls are available in a real recording profile.</p> : <div className="storage-settings"><WorkspaceSettings/><EncryptionSettings/><PrivacyStatus snapshot={snapshot} command={command}/><WorkspaceSettings section="reset"/></div>)}
+      </ModuleLoadingScope>}
+    </section>)}
+  </div>
 }

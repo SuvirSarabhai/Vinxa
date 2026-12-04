@@ -78,7 +78,7 @@ async function main() {
 
     const navigation = page.getByRole('navigation', { name: 'Main navigation' })
     assert.deepEqual((await navigation.getByRole('button').allTextContents()).map(text => text.trim()),
-      ['Home', 'Meetings', 'Transcription', 'AI Provider', 'Ask Vinxa', 'Tools', 'Settings', 'Help'])
+      ['Home', 'Meetings', 'Ask Vinxa', 'Tools', 'Settings', 'Help'])
     await navigation.getByRole('button', { name: 'Help', exact: true }).click()
     await page.getByRole('heading', { name: 'Getting started: onboarding guide', exact: true }).waitFor()
     await page.getByRole('heading', { name: 'Frequently asked questions', exact: true }).waitFor()
@@ -87,19 +87,19 @@ async function main() {
     assert.equal(await page.locator('.help-question').count(), 1)
     await page.getByRole('searchbox', { name: 'Search help', exact: true }).fill('no-such-help-topic-123')
     await page.getByText('No matching help topics. Try a shorter search.', { exact: true }).waitFor()
-    await navigation.getByRole('button', { name: 'Transcription', exact: true }).click()
+    await navigation.getByRole('button',{name:'Settings',exact:true}).click(); await page.getByRole('tab',{name:'Transcription',exact:true}).click()
     await page.getByText('Transcription settings are available in a real recording profile.', { exact: true }).waitFor()
-    assert.equal(await navigation.getByRole('button', { name: 'Transcription', exact: true }).getAttribute('aria-current'), 'page')
-    await navigation.getByRole('button', { name: 'AI Provider', exact: true }).click()
+    assert.equal(await page.getByRole('tab', { name: 'Transcription', exact: true }).getAttribute('aria-selected'), 'true')
+    await page.getByRole('tab',{name:'AI & Notes',exact:true}).click()
     await page.getByText('Provider configuration is available in a real recording profile.', { exact: true }).waitFor()
-    assert.equal(await navigation.getByRole('button', { name: 'AI Provider', exact: true }).getAttribute('aria-current'), 'page')
+    assert.equal(await page.getByRole('tab', { name: 'AI & Notes', exact: true }).getAttribute('aria-selected'), 'true')
     const windowsBeforeTools = desktop.windows().length
     await navigation.getByRole('button', { name: 'Tools', exact: true }).click()
     await page.getByRole('heading', { name: 'Tools need a local recording', exact: true }).waitFor()
     assert.equal(await navigation.getByRole('button', { name: 'Tools', exact: true }).getAttribute('aria-current'), 'page')
     assert.equal(desktop.windows().length, windowsBeforeTools)
     await navigation.getByRole('button', { name: 'Home', exact: true }).click()
-    pass('eight sidebar pages; searchable Help guide/FAQ and honest demo states for Transcription, AI Provider and Tools')
+    pass('six sidebar pages and tabbed settings; searchable Help guide/FAQ and honest demo states for Transcription, AI Provider and Tools')
 
     await page.getByRole('button', { name: 'Meetings', exact: true }).click()
     await page.getByRole('heading', { name: 'No saved meetings yet' }).waitFor()
@@ -135,9 +135,12 @@ async function main() {
     await page.getByRole('button', { name: 'Home', exact: true }).click()
 
     let setupCreated = desktop.waitForEvent('window')
-    await page.getByRole('button', { name: 'Start demo', exact: true }).click()
+    // The persistent sidebar action must enter the same consent flow as Home.
+    await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Help', exact: true }).click()
+    await page.getByRole('button', { name: 'Start sample', exact: true }).click()
     let setup = await setupCreated
     await setup.getByRole('heading', { name: 'Before You Start Recording' }).waitFor()
+    assert.equal(await page.getByRole('button', { name: 'Start sample', exact: true }).isDisabled(), true)
     assert.equal(
       await setup.getByRole('button', { name: 'Agree and Start Recording', exact: true }).isDisabled(),
       true
@@ -166,6 +169,7 @@ async function main() {
       })
     await waitForSnapshot(page, (value) => value.state === 'idle')
     pass('consent gate, untouched transcript before consent, cancel')
+    await page.getByRole('button', { name: 'Home', exact: true }).click()
 
     setupCreated = desktop.waitForEvent('window')
     await page.getByRole('button', { name: 'Start demo', exact: true }).click()

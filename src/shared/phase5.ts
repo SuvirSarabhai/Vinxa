@@ -4,6 +4,10 @@ import { workspaceRequestSchema, workspaceViewSchema } from './workspace'
 import { salesforceConfigSchema, salesforceViewSchema, salesforceRecordId } from './salesforce'
 
 export const phase5Channel = 'phase5:request'
+export const installableSpeechModelSchema = z.enum(['tiny.en', 'base.en', 'base', 'small'])
+export const speechModelInstallationSchema = z.object({ model: installableSpeechModelSchema,
+  status: z.enum(['downloading', 'installed', 'failed', 'cancelled']), message: z.string() }).strict()
+export type SpeechModelInstallation = z.infer<typeof speechModelInstallationSchema>
 export const bookmarkSchema = z.object({ id: z.string().uuid(), meetingId: z.string().uuid(), atMs: z.number().int().nonnegative(), note: z.string().max(240),
   status:z.enum(['pending','attached','empty']).optional(),segmentId:z.string().nullable().optional(),preview:z.string().nullable().optional() })
 export const speechTuningSchema = z.object({
@@ -14,6 +18,9 @@ export const speechTuningSchema = z.object({
 }).strict().refine(v => v.vadRelease <= v.vadThreshold, 'VAD release must not exceed onset')
 export const phase5RequestSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('overview') }).strict(),
+  z.object({ type: z.literal('speech-model-install'), model: installableSpeechModelSchema }).strict(),
+  z.object({ type: z.literal('speech-model-status') }).strict(),
+  z.object({ type: z.literal('speech-model-cancel') }).strict(),
   z.object({type:z.literal('onboarding-status')}).strict(),
   z.object({type:z.literal('workspace'),request:workspaceRequestSchema}).strict(),
   z.object({type:z.literal('salesforce-status')}).strict(),
@@ -41,6 +48,7 @@ export type Phase5Request = z.infer<typeof phase5RequestSchema>
 export type Bookmark = z.infer<typeof bookmarkSchema>
 export const passageSchema = z.object({ meetingId: z.string().uuid(), title: z.string(), segmentId: z.string(), speaker: z.string(), atMs: z.number(), text: z.string(), startedAt:z.number().optional(),sourceType:z.enum(['Transcript','Summary','Notes','Decision','Action item']).optional(),targetId:z.string().optional() })
 export const phase5ResultSchema = z.object({
+  modelInstallation:speechModelInstallationSchema.optional(),
   workspace:workspaceViewSchema.optional(),
   salesforce:salesforceViewSchema.optional(),
   onboardingSuggested:z.boolean().optional(),
@@ -52,6 +60,7 @@ export const phase5ResultSchema = z.object({
   detecting: z.boolean().optional(), encryption: z.string().optional(),
   crm: z.array(z.object({ recordId: z.string(), endpoint: z.string(), status: z.string(), sentAt: z.number().nullable() })).optional(),
   speech: speechTuningSchema.optional(),
+  speechModels:z.array(z.object({id:speechTuningSchema.shape.model,installed:z.boolean()})).optional(),
   speechConnection: speechConnectionViewSchema.optional(),
   speechRuntime: z.object({
     twoStage: z.boolean().optional(),

@@ -16,7 +16,7 @@ export function useAppliedSetting(name: string, applied: () => void | Promise<vo
 }
 
 /** Read-only projection of the main coordinator; values remain behind existing IPC. */
-export function SettingStatus({ name }: { name: string }) {
+export function SettingStatus({ name, quiet = false }: { name: string; quiet?: boolean }) {
   const [state, setState] = useState<RuntimeSettings['states'][string]>()
   useEffect(() => {
     let active = true
@@ -26,6 +26,7 @@ export function SettingStatus({ name }: { name: string }) {
     return () => { active = false; off() }
   }, [name])
   if (!state) return null
+  if (quiet && state.status === 'Applied' && state.message === 'Applied') return null
   return <p className={`setting-status ${state.status === 'Failed' ? 'error' : 'muted'}`} role="status">
     <strong>{state.status}</strong> · {state.message}
     {state.status === 'Failed' && <button type="button" onClick={() => void window.vinxaPhase2.command({ type: 'retry-setting', key: name }).catch(() => {})}>Retry</button>}
