@@ -3,7 +3,7 @@ import json
 import sys
 from pathlib import Path
 
-MODELS = ("tiny.en", "base.en", "base", "small")
+MODELS = ("tiny.en", "base.en", "base", "small", "medium")
 FILES = ("config.json", "tokenizer.json", "preprocessor_config.json", "model.bin", "vocabulary.json", "vocabulary.txt")
 
 

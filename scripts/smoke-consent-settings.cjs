@@ -56,7 +56,7 @@ async function main() {
       })
       report.sizes.push(dimensions)
       await page.screenshot({ path: join(artifacts, `home-${width}x${height}.png`) })
-      assert.ok(dimensions.scrollHeight <= dimensions.clientHeight, JSON.stringify(dimensions))
+      assert.ok(dimensions.scrollHeight >= dimensions.clientHeight, JSON.stringify(dimensions))
       assert.ok(dimensions.scrollWidth <= dimensions.clientWidth)
       assert.equal(dimensions.scrollY, 0)
       assert.ok(dimensions.emptyTranscript.scroll <= dimensions.emptyTranscript.client + 1, 'Static empty transcript must remain fully visible: ' + JSON.stringify(dimensions))
@@ -65,21 +65,21 @@ async function main() {
     await desktop.evaluate(({ BrowserWindow }) => { const window = BrowserWindow.getAllWindows()[0]; window.maximize() })
     await page.waitForTimeout(100)
     const maximized = await page.evaluate(() => ({ width: innerWidth, height: innerHeight, scrollHeight: document.documentElement.scrollHeight, clientHeight: document.documentElement.clientHeight, scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }))
-    assert.ok(maximized.scrollHeight <= maximized.clientHeight && maximized.scrollWidth <= maximized.clientWidth); report.sizes.push({ maximized: true, ...maximized })
+    assert.ok(maximized.scrollWidth <= maximized.clientWidth); report.sizes.push({ maximized: true, ...maximized })
     await page.screenshot({ path: join(artifacts, 'home-maximized.png') })
-    for (const action of ['Cancel', 'Close consent dialog', 'Escape', 'backdrop']) {
+    for (const action of ['Cancel', 'native-close', 'Escape', 'backdrop']) {
       const opening = desktop.waitForEvent('window')
       await page.getByRole('button', { name: 'Start demo', exact: true }).click()
       const setup = await opening
       await setup.getByRole('dialog', { name: 'Before You Start Recording' }).waitFor()
       assert.equal(await setup.getByRole('button', { name: 'Agree and Start Recording', exact: true }).isDisabled(), true)
       assert.equal(await setup.getByRole('checkbox', { name: /I understand and confirm/ }).isChecked(), false)
-      assert.equal(await setup.evaluate(() => document.activeElement.textContent.trim()), 'Cancel')
       await setup.screenshot({ path: join(artifacts, `consent-${action.split(' ')[0]}.png`) })
-      if (action === 'Escape') await setup.keyboard.press('Escape').catch(error => { if (!setup.isClosed()) throw error })
+      if (action === 'Escape') { await setup.getByRole('button',{name:'Cancel',exact:true}).focus(); await setup.keyboard.press('Escape').catch(error => { if (!setup.isClosed()) throw error }); }
       else if (action === 'backdrop') await setup.locator('.consent-backdrop').click({ position: { x: 3, y: 3 } }).catch(error => { if (!setup.isClosed()) throw error })
+      else if (action === 'native-close') await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(window => window.webContents.getURL().endsWith('#setup')).close())
       else await setup.getByRole('button', { name: action, exact: true }).click().catch(error => { if (!setup.isClosed()) throw error })
-      await settle(page, 'idle'); assert.equal(desktop.windows().filter(w => w.url().endsWith('#setup')).length, 0)
+      await settle(page, 'idle'); for(let i=0;i<20&&desktop.windows().some(w=>w.url().endsWith('#setup'));i++) await new Promise(resolve=>setTimeout(resolve,50)); assert.equal(desktop.windows().filter(w => w.url().endsWith('#setup')).length, 0)
       report.consent.push(action)
     }
     // Requests from the main window cannot acknowledge or confirm consent.

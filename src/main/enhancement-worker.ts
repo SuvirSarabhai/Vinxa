@@ -5,7 +5,7 @@ import {z} from 'zod'
 import {resolveSidecarRuntime} from './sidecar-manager'
 const time=z.number().finite().nonnegative()
 const word=z.object({text:z.string(),startMs:time,endMs:time}).refine(v=>v.endMs>=v.startMs)
-const workerResultSchema=z.object({model:z.enum(['small.en','small','tiny.en','base.en','base','large-v3']),segments:z.array(z.object({source:z.enum(['mic','system']),startMs:time,endMs:time,text:z.string().min(1).max(10000),words:z.array(word).optional()})).max(100000)})
+const workerResultSchema=z.object({model:z.enum(['small.en','small','tiny.en','base.en','base','medium', 'large-v3']),segments:z.array(z.object({source:z.enum(['mic','system']),startMs:time,endMs:time,text:z.string().min(1).max(10000),words:z.array(word).optional()})).max(100000)})
   .refine(v=>v.segments.every(s=>s.endMs>=s.startMs),'Enhancement returned invalid timestamps.')
 export const enhancementResultSchema=workerResultSchema.refine(v=>['small.en','small'].includes(v.model),'Invalid enhancement model')
 export type EnhancementResult=z.infer<typeof enhancementResultSchema>

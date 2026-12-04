@@ -174,7 +174,7 @@ class SidecarServer:
                 raise ProtocolError("AUTH_FAILED", "Session authentication failed")
             if (config["sessionId"], config["generation"]) != (self.session_id, self.generation):
                 raise ProtocolError("AUTH_FAILED", "Session authentication failed")
-            if config["model"] not in ("base.en", "base", "small", "tiny.en", "large-v3"):
+            if config["model"] not in ("base.en", "base", "small", "tiny.en", "medium", "large-v3"):
                 raise ProtocolError("UNSUPPORTED_MODEL", "Requested model is not supported")
             # No awaits between ownership checks and claim: concurrent clients cannot both win.
             self._consumed, self._owner, owns = True, socket, True

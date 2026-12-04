@@ -1,10 +1,13 @@
-import { settingsTabs, type SettingsTab } from './ui/settings-navigation'
+import { DemoWorkspace, DemoBell, DemoPreferences } from './ui/action-demo/Workspace'
+import { useActionDemo } from './ui/action-demo/model'
+import { settingsTabs } from './ui/settings-navigation'
 import { LoadingSpinner, useModuleLoading } from './ui/Loading'
 import { Help } from './ui/Help'
 import { FailureNotice } from './ui/FailureNotice'
-import { useEffect, useState } from 'react'
-import type { SearchResult } from '../../shared/phase4'
+import { useEffect, useReducer, useState } from 'react'
+import { initialNavigation, workspaceNavigation } from './ui/workspace-navigation'
 import type { Phase2Snapshot } from '../../shared/phase2'
+import type { Meeting } from '../../shared/meetings'
 import { useOverlayDrag } from './use-overlay-drag'
 import { Icon } from './ui/Icon'
 import { Transcript } from './ui/Transcript'
@@ -17,7 +20,6 @@ import { useDuration, useSession } from './ui/session'
 import type { CommandHandler } from './ui/session'
 import { MicrophoneControl } from './ui/MicrophoneControl'
 import { AskVinxaPage } from './ui/AskVinxa'
-import { RecentMeetings } from './ui/RecentMeetings'
 
 function CopyLines({ snapshot, command }: { snapshot: Phase2Snapshot; command: CommandHandler }) {
   const [copied, setCopied] = useState(false)
@@ -79,11 +81,6 @@ function Overlay({
             <Icon name="collapse" />
           </button>
         )}
-        <div className="overlay-window-controls" aria-label="Overlay window controls">
-          <button className="icon-button" aria-label="Minimize overlay" title="Minimize overlay" onClick={() => void command({type:'overlay-window', action:'minimize'})}>−</button>
-          <button className="icon-button" aria-label={snapshot.overlayFullscreen ? 'Exit full screen' : 'Full screen overlay'} title={snapshot.overlayFullscreen ? 'Exit full screen (Esc)' : 'Full screen overlay'} onClick={() => void command({type:'overlay-window', action:'fullscreen'})}>⛶</button>
-          <button className="icon-button overlay-close" aria-label="Close overlay" title="Close overlay — recording continues" onClick={() => void command({type:'overlay-window', action:'close'})}>×</button>
-        </div>
       </header>
       <div className="overlay-mic-row"><MicrophoneControl snapshot={snapshot} command={command} /></div>
       {snapshot.collapsed ? (
@@ -127,45 +124,44 @@ function Overlay({
 function Dashboard({
   snapshot,
   command,
-  busy
+  busy,
+  transcriptSnapshot,
+  resetTranscript,
+  openMeeting
 }: {
   snapshot: Phase2Snapshot
   command: CommandHandler
   busy: boolean
+  transcriptSnapshot: Phase2Snapshot
+  resetTranscript: () => void
+  openMeeting: (id:string) => void
 }) {
   const duration = useDuration(snapshot)
+  const [savedMeeting,setSavedMeeting]=useState<Meeting|null>(null)
+  const [bookmarkMessage,setBookmarkMessage]=useState('')
+  useEffect(()=>{
+    if(snapshot.state!=='completed'||!snapshot.sessionId){setSavedMeeting(null);return}
+    let active=true
+    const refresh=async()=>{try{const result=await window.vinxaMeetings.list();if(active)setSavedMeeting(result.meetings.find(meeting=>meeting.id===snapshot.sessionId)??null)}catch{if(active)setSavedMeeting(null)}}
+    void refresh();const off=window.vinxaMeetings.onChange(()=>void refresh())
+    return()=>{active=false;off()}
+  },[snapshot.state,snapshot.sessionId])
   return (
-    <div className="dashboard-grid">
+    <div className={'home-dashboard home-'+snapshot.state}>
+      <section className="panel home-session">
+        <div><p className="eyebrow">{snapshot.state==='recording'?'RECORDING':snapshot.state==='paused'?'PAUSED':snapshot.state==='completed'?'RECORDING COMPLETED':'READY TO RECORD'}</p>
+          <h2>{snapshot.config.title}</h2><p className="muted">{snapshot.state==='recording'?'Capturing the selected audio sources.':snapshot.state==='paused'?'Audio capture is paused.':snapshot.state==='completed'?savedMeeting?`Saved meeting · Notes ${savedMeeting.notesStatus}`:'Finishing the recording and checking saved meeting…':'Start with participant consent.'}</p></div>
+        <time className="session-duration">{duration}</time><StatusBadge snapshot={snapshot}/>
+        <div className="home-session-actions">
+          {snapshot.state==='completed'&&savedMeeting&&<button className="primary" onClick={()=>openMeeting(savedMeeting.id)}>Open meeting</button>}
+          <SessionControls snapshot={snapshot} command={command} busy={busy}/>
+          {['recording','paused'].includes(snapshot.state)&&<button onClick={()=>void command({type:'show-overlay'})}><Icon name="overlay"/>Show overlay</button>}
+          {snapshot.state==='recording'&&<button disabled={busy} onClick={()=>void window.vinxaPhase5.request({type:'bookmark'}).then(result=>setBookmarkMessage(result.message)).catch(()=>setBookmarkMessage('Bookmark could not be added.'))}><Icon name="bookmark"/>Bookmark moment</button>}
+        </div>
+        {bookmarkMessage&&snapshot.state==='recording'&&<p role="status" className="muted">{bookmarkMessage}</p>}
+      </section>
+      <div className="dashboard-grid">
       <aside className="dashboard-sidebar">
-        <section className="panel session-card">
-          <div className="section-heading">
-            <div>
-              <p className="eyebrow">CURRENT SESSION</p>
-              <h2>{snapshot.config.title}</h2>
-            </div>
-            <span className="icon-tile">
-              <Icon name="wave" />
-            </span>
-          </div>
-          <div className="duration-row">
-            <time className="session-duration">{duration}</time>
-            <StatusBadge snapshot={snapshot} />
-          </div>
-          <SessionControls snapshot={snapshot} command={command} busy={busy} />
-          <button
-            className="full-width"
-            disabled={!snapshot.ready}
-            onClick={() => void command({ type: 'show-overlay' })}
-          >
-            <Icon name="overlay" />
-            Show overlay
-          </button>
-          <p className="session-caption">
-            {snapshot.mode === 'demo'
-              ? 'Try the controls with a written sample.'
-              : 'Start with consent. Pause whenever you need.'}
-          </p>
-        </section>
         <AudioCard source="mic" snapshot={snapshot} />
         <AudioCard source="system" snapshot={snapshot} />
         <ShortcutHints snapshot={snapshot} />
@@ -173,16 +169,21 @@ function Dashboard({
       <section className="panel transcript-panel">
         <header className="transcript-heading">
           <div>
-            <h2>Live transcript</h2>
+            <h2>{snapshot.state==='completed'?'Recording transcript':'Live transcript'}</h2>
             <p className="muted">
               {snapshot.mode === 'demo'
                 ? 'Written sample · no audio is captured'
                 : snapshot.engine.provider === 'local' && snapshot.mode === 'online' ? 'Local Base fallback · cloud connection unavailable' : snapshot.mode === 'online' ? 'Cloud speech recognition · Deepgram' : 'On-device speech recognition · no cloud processing'}
             </p>
           </div>
-          <span className="entry-count">{snapshot.segments.length} entries</span>
+          <div className="transcript-heading-actions">
+            <span className="entry-count">{transcriptSnapshot.segments.length} entries</span>
+            <button disabled={!transcriptSnapshot.segments.length && !transcriptSnapshot.pauses.length}
+              title="Clear this transcript view. Saved meetings are kept, and new speech will continue to appear."
+              onClick={resetTranscript}>Reset transcript</button>
+          </div>
         </header>
-        <Transcript snapshot={snapshot} />
+        <Transcript snapshot={transcriptSnapshot} />
         <footer className="transcript-footer">
           <span>
             <Icon name="shield" />
@@ -191,6 +192,7 @@ function Dashboard({
           <CopyLines snapshot={snapshot} command={command} />
         </footer>
       </section>
+      </div>
     </div>
   )
 }
@@ -198,29 +200,30 @@ function Dashboard({
 export function Phase2App() {
   const { snapshot, command, busy, error } = useSession()
   useModuleLoading(!snapshot && !error, 'Preparing your workspace…')
-  const [view, setView] = useState<'dashboard' | 'library' | 'tools' | 'settings' | 'help' | 'ask'>('dashboard')
-  const [settingsTab, setSettingsTab] = useState<SettingsTab>('general')
+  const [navigation, dispatchNavigation] = useReducer(workspaceNavigation, initialNavigation)
+  const demoWorkspace = useActionDemo()
+  const { view, settingsTab, passage } = navigation.current
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
-  function navigate(destination: 'dashboard'|'library'|'transcription'|'ai'|'tools'|'settings'|'help'|'ask') {
-    if(destination==='transcription'||destination==='ai'){setSettingsTab(destination);setView('settings')}
-    else {if(destination==='settings')setSettingsTab('general');setView(destination)}
+  const [transcriptReset, setTranscriptReset] = useState<{sessionId:string|null; ids:Set<string>; pauses:number}|null>(null)
+  function navigate(destination: 'dashboard'|'library'|'transcription'|'ai'|'tools'|'settings'|'help'|'ask'|'actions'|'teams') {
+    if(destination==='transcription'||destination==='ai')dispatchNavigation({type:'go',location:{view:'settings',settingsTab:destination}})
+    else dispatchNavigation({type:'go',location:{view:destination,...(destination==='settings'?{settingsTab:'general'}:{})}})
   }
-  const [passage, setPassage] = useState<SearchResult | null>(null)
   useEffect(()=>{
     const handleNavigation=(event:Event)=>{const target=(event as CustomEvent).detail;if(['dashboard','library','transcription','ai','tools','settings','help','ask'].includes(target))navigate(target)}
     window.addEventListener('vinxa:navigate',handleNavigation);
-    const settings=(event:Event)=>{const tab=(event as CustomEvent).detail;if(settingsTabs.some(item=>item.id===tab)){setSettingsTab(tab);setView('settings')}}
+    const settings=(event:Event)=>{const tab=(event as CustomEvent).detail;if(settingsTabs.some(item=>item.id===tab))dispatchNavigation({type:'go',location:{view:'settings',settingsTab:tab}})}
     window.addEventListener('vinxa:settings',settings);return()=>{window.removeEventListener('vinxa:navigate',handleNavigation);window.removeEventListener('vinxa:settings',settings)}
   },[])
   useEffect(()=>{
     if(!snapshot||snapshot.mode==='demo'||window.location.hash)return
     let active=true
-    void window.vinxaPhase5.request({type:'onboarding-status'}).then(result=>{if(active&&result.onboardingSuggested)setView(current=>current==='dashboard'?'help':current)}).catch(()=>undefined)
+    void window.vinxaPhase5.request({type:'onboarding-status'}).then(result=>{if(active&&result.onboardingSuggested)dispatchNavigation({type:'suggest-help'})}).catch(()=>undefined)
     return()=>{active=false}
   },[snapshot?.mode])
   useEffect(() => {
-    const offPassage = window.vinxaPhase5.onPassage(target => { setPassage(target); setView('library') })
-    const offTools = window.vinxaPhase5.onOpenTools(() => setView('tools'))
+    const offPassage = window.vinxaPhase5.onPassage(target => dispatchNavigation({type:'go',location:{view:'library',passage:target}}))
+    const offTools = window.vinxaPhase5.onOpenTools(() => dispatchNavigation({type:'go',location:{view:'tools'}}))
     return () => { offPassage(); offTools() }
   }, [])
   const theme = snapshot?.runtimeSettings?.theme ?? 'light'
@@ -246,6 +249,9 @@ export function Phase2App() {
       <Setup key={snapshot.consentRequest} snapshot={snapshot} command={command} busy={busy} error={error} />
     )
   if (route === 'overlay') return <Overlay snapshot={snapshot} command={command} busy={busy} error={error} />
+  const transcriptSnapshot = transcriptReset?.sessionId === snapshot.sessionId
+    ? {...snapshot, segments:snapshot.segments.filter(segment=>!transcriptReset.ids.has(segment.id)), pauses:snapshot.pauses.slice(transcriptReset.pauses)}
+    : snapshot
   return (
     <div className={`app-shell ${view === 'dashboard' ? 'is-home' : ''} ${sidebarCollapsed?'is-sidebar-collapsed':''}`}>
       <aside className="app-sidebar" aria-label="Workspace sidebar">
@@ -264,6 +270,8 @@ export function Phase2App() {
           {([
             { name: 'dashboard', label: 'Home', icon: 'dashboard' },
             { name: 'library', label: 'Meetings', icon: 'library' },
+            { name: 'actions', label: 'Actions', icon: 'check' },
+            { name: 'teams', label: 'Teams', icon: 'layers' },
             { name: 'ask', label: 'Ask Vinxa', icon: 'search' },
             { name: 'tools', label: 'Tools', icon: 'tools' },
             { name: 'settings', label: 'Settings', icon: 'settings' },
@@ -281,7 +289,6 @@ export function Phase2App() {
             </button>
           ))}
         </nav>
-        {snapshot.mode!=='demo'&&<RecentMeetings open={target=>{setPassage(target);setView('library')}}/>}
         <div className="sidebar-footer">
           <span className={`engine-indicator ${snapshot.engine.ready ? 'engine-ready' : ''}`} role="status">
             <span className="status-dot" />
@@ -291,13 +298,17 @@ export function Phase2App() {
         </div>
       </aside>
       <main className={`workspace app-content ${view === 'dashboard' ? 'home-content' : ''}`}>
+        <button className="back-button" type="button" aria-label="Go back" title="Go back"
+          disabled={!navigation.previous.length} onClick={() => dispatchNavigation({type:'back'})}>
+          <Icon name="arrow" />Back
+        </button>
         <div className="page-heading">
           <div>
             <p className="eyebrow">YOUR LOCAL MEETING WORKSPACE</p>
             <h1>
               {view === 'dashboard'
                 ? 'Your meetings, remembered.'
-                : view === 'help' ? 'Help and onboarding'
+                : view === 'actions' ? 'Actions' : view === 'teams' ? 'Teams' : view === 'help' ? 'Help and onboarding'
                 : view === 'settings'
                   ? 'Settings'
                   : view === 'ask' ? 'Ask Vinxa' : view === 'tools'
@@ -307,7 +318,7 @@ export function Phase2App() {
             <p className="muted">
               {view === 'dashboard'
                 ? 'Stay in the conversation. Keep the words that matter.'
-                : view === 'help' ? 'Set up Vinxa, find answers and troubleshoot your meetings.'
+                : view === 'actions' ? 'Track personal and team actions.' : view === 'teams' ? 'Manage your teams and their shared actions.' : view === 'help' ? 'Set up Vinxa, find answers and troubleshoot your meetings.'
                 : view === 'settings'
                   ? 'Make Vinxa work the way you do.'
                   : view === 'ask' ? 'Answers from your saved meetings, with sources.' : view === 'tools'
@@ -315,6 +326,7 @@ export function Phase2App() {
                   : 'A home for your meeting memory.'}
             </p>
           </div>
+          {(view==='actions'||view==='teams')&&<div className="demo-header-tools"><span className="demo-pill">Demo data</span><DemoBell demo={demoWorkspace} go={navigate}/></div>}
           {view === 'dashboard' && (
             <span className="privacy-tag">
               <Icon name="shield" />
@@ -333,11 +345,14 @@ export function Phase2App() {
           </div>
         )}
         {view === 'dashboard' ? (
-          <Dashboard snapshot={snapshot} command={command} busy={busy} />
-        ) : view === 'help' ? (
+          <Dashboard snapshot={snapshot} command={command} busy={busy} transcriptSnapshot={transcriptSnapshot}
+            resetTranscript={()=>setTranscriptReset({sessionId:snapshot.sessionId,ids:new Set(snapshot.segments.map(segment=>segment.id)),pauses:snapshot.pauses.length})}
+            openMeeting={id=>dispatchNavigation({type:'go',location:{view:'library',passage:{meetingId:id,title:'',category:'Title',targetId:id,text:'',snippet:'',segmentId:null,source:null,speaker:null,atMs:null}}})}
+            />
+        ) : view==='actions'||view==='teams' ? <DemoWorkspace key={view} page={view} demo={demoWorkspace} subpage={navigation.current.subpage??''} openSubpage={subpage=>dispatchNavigation({type:'go',location:{subpage}})}/> : view === 'help' ? (
           <Help onNavigate={navigate} snapshot={snapshot} />
         ) : view === 'settings' ? (
-          <Settings snapshot={snapshot} command={command} busy={busy} tab={settingsTab} onTabChange={setSettingsTab} />
+          <Settings notifications={<DemoPreferences demo={demoWorkspace}/>} snapshot={snapshot} command={command} busy={busy} tab={settingsTab} onTabChange={tab=>dispatchNavigation({type:'go',location:{settingsTab:tab}})} />
         ) : view === 'tools' ? (
           <Phase5Tools embedded demo={snapshot.mode === 'demo'} snapshot={snapshot} />
         ) : view === 'ask' ? null : (

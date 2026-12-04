@@ -2,15 +2,18 @@ import { SettingStatus, useAppliedSetting } from './SettingStatus'
 import { useEffect, useState } from 'react'
 import { aiProviderLabels, aiProviderSchema } from '../../../shared/ai-provider'
 import { LoadingIndicator, useModuleLoading } from './Loading'
+import { formatModelSize } from '../../../shared/model-sizes'
 import type { AIConfigurationCommand, AIProviderId, AIProviderView } from '../../../shared/ai-provider'
 
 export function AIProviderSettings() {
   const [view, setView] = useState<AIProviderView | null>(null)
   const [provider, setProvider] = useState<AIProviderId>('ollama')
   const [model, setModel] = useState(''), [models, setModels] = useState<string[]>([])
+  const [modelSizes, setModelSizes] = useState<Record<string, number>>({})
   const [consent, setConsent] = useState(false)
   const [drafts, setDrafts] = useState<Partial<Record<AIProviderId, boolean>>>({})
   const [busy, setBusy] = useState(false), [tested, setTested] = useState(false)
+  const [keyDialogOpen, setKeyDialogOpen] = useState(false)
   const [message, setMessage] = useState(''), [error, setError] = useState('')
   useModuleLoading(!view && !error, 'Loading AI provider settings…')
   const refresh = async () => { setView((await window.vinxaMeetings.aiProvider({ type: 'view' })).view) }
@@ -25,19 +28,20 @@ export function AIProviderSettings() {
     return () => { active = false }
   }, [])
   async function run(command: AIConfigurationCommand): Promise<void> {
+    setKeyDialogOpen(command.type === 'enter-key')
     setBusy(true); setError(''); setMessage('')
     if (command.type !== 'save') setTested(false)
     try {
       const result = await window.vinxaMeetings.aiProvider(command)
       setView(result.view); setMessage(result.message)
-      if (result.models) setModels(result.models)
+      if (result.models) { setModels(result.models); setModelSizes(result.modelSizes ?? {}) }
       if (result.tested !== undefined) setTested(command.type === 'save' ? false : result.tested)
       if (result.draftKey !== undefined) setDrafts(previous => ({ ...previous, [provider]: result.draftKey }))
     } catch (reason) {
       setTested(false); setError(reason instanceof Error ? reason.message : 'AI provider connection failed. Try again.')
       await window.vinxaMeetings.aiProvider({ type: 'view' }).then(result => setView(result.view)).catch(() => undefined)
     }
-    finally { setBusy(false) }
+    finally { setBusy(false); setKeyDialogOpen(false) }
   }
   const cloud = provider !== 'ollama', profile = view?.profiles[provider]
   const selection = { provider, model, cloudConsent: cloud && consent }
@@ -49,7 +53,7 @@ export function AIProviderSettings() {
     {view && <p className="settings-readout">Active provider: <strong>{aiProviderLabels[view.provider]}</strong> · {view.model || 'No model configured'}</p>}
     <label>AI provider<select aria-label="AI provider" value={provider} disabled={!view||busy} onChange={event=>{
       const next=aiProviderSchema.parse(event.target.value)
-      setProvider(next);setModel(view?.profiles[next].model||'');setModels([]);setTested(false);setError('');setMessage('')
+      setProvider(next);setModel(view?.profiles[next].model||'');setModels([]);setModelSizes({});setTested(false);setError('');setMessage('')
       setConsent(next===view?.provider&&view.cloudConsent)
     }}><optgroup label="Local"><option value="ollama">Ollama · Offline</option></optgroup><optgroup label="Cloud">{aiProviderSchema.options.filter(id=>id!=='ollama').map(id=><option key={id} value={id}>{aiProviderLabels[id]}</option>)}</optgroup></select></label>
     <p className="field-help">Choose a provider, load its available models, then test and save your selection. Local models use Ollama; cloud providers require their own API key.</p>
@@ -64,10 +68,12 @@ export function AIProviderSettings() {
       {view&&!view.secureStorageAvailable&&<p className="error" role="alert">Windows secure key storage is unavailable. Reconnect when secure storage is available.</p>}
     </> : <p className="field-help">Runs through local Ollama. Start Ollama and install a model before loading the list.</p>}
     <div className="settings-model-field"><label>Model<select aria-label="AI model" value={model} disabled={!view||busy} onChange={event=>{setModel(event.target.value);setTested(false);setError('');setMessage('')}}>
-      <option value="">Select a model</option>{[...new Set([...(model?[model]:[]),...models])].map(name=><option key={name} value={name}>{name}</option>)}
+      <option value="">Select a model</option>{[...new Set([...(model?[model]:[]),...models])].map(name=><option key={name} value={name}>{name}{!cloud ? ' · '+formatModelSize(modelSizes[name]) : ''}</option>)}
     </select></label><button disabled={!view||busy||cloud&&(!consent||!(profile?.keyConfigured||drafts[provider]))} onClick={()=>void run({type:'models',provider,cloudConsent:consent})}>Load available models</button></div>
+    {!cloud&&<p className="field-help">{model&&modelSizes[model] ? `Model size: ${formatModelSize(modelSizes[model])} on disk, reported by Ollama.` : 'Load available models to see their installed sizes.'} Disk size is different from memory required to run the model.</p>}
     <p role="status" className="field-help">{tested?'Connection verified for this selection. Save to activate.':profile?.connected&&profile.model===model?'Previously verified and saved. Test to check availability now.':'Test the selected provider and model before saving.'}</p>
-    {busy&&<LoadingIndicator label="Working with the selected AI provider…"/>}
+    {keyDialogOpen?<p role="status" className="notice">The secure Windows API key dialog is open. Paste your key there, then choose Use key or Cancel.</p>:
+      busy&&<LoadingIndicator label="Working with the selected AI provider…"/>}
     <div className="form-actions"><button disabled={busy||!canTest} onClick={()=>void run({type:'test',selection})}>Test Connection</button><button className="primary" disabled={busy||!tested||!canTest} onClick={()=>void run({type:'save',selection})}>Save Configuration</button></div>
     {error&&<p className="error" role="alert">{error.replace(/^Error invoking remote method '[^']+': Error: /,'')}</p>}
     {message&&<p role="status" className="notice">{message}</p>}

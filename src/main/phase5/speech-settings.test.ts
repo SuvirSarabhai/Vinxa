@@ -43,12 +43,12 @@ it('loads old settings and applies saved hotwords at startup without overriding 
   }
 })
 
-it('saves large-v3 as a single multilingual model for English and Hindi', () => {
+it.each(['medium', 'large-v3'] as const)('saves %s as a single multilingual model for English and Hindi', model => {
   const directory = mkdtempSync(join(tmpdir(), 'vinxa-large-speech-'))
   try {
-    saveSpeechTuning(directory, { twoStage: false, model: 'large-v3', language: 'hinglish',
+    saveSpeechTuning(directory, { twoStage: false, model, language: 'hinglish',
       hotwords: 'Navya, Suvir, Aniket', vadThreshold: 0.5, vadRelease: 0.35 })
-    expect(speechTuning(directory)).toMatchObject({ twoStage: false, model: 'large-v3',
+    expect(speechTuning(directory)).toMatchObject({ twoStage: false, model,
       language: 'hinglish', hotwords: 'Navya, Suvir, Aniket' })
   } finally { rmSync(directory, { recursive: true, force: true }) }
 })

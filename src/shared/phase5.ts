@@ -4,7 +4,7 @@ import { workspaceRequestSchema, workspaceViewSchema } from './workspace'
 import { salesforceConfigSchema, salesforceViewSchema, salesforceRecordId } from './salesforce'
 
 export const phase5Channel = 'phase5:request'
-export const installableSpeechModelSchema = z.enum(['tiny.en', 'base.en', 'base', 'small'])
+export const installableSpeechModelSchema = z.enum(['tiny.en', 'base.en', 'base', 'small', 'medium'])
 export const speechModelInstallationSchema = z.object({ model: installableSpeechModelSchema,
   status: z.enum(['downloading', 'installed', 'failed', 'cancelled']), message: z.string() }).strict()
 export type SpeechModelInstallation = z.infer<typeof speechModelInstallationSchema>
@@ -12,7 +12,7 @@ export const bookmarkSchema = z.object({ id: z.string().uuid(), meetingId: z.str
   status:z.enum(['pending','attached','empty']).optional(),segmentId:z.string().nullable().optional(),preview:z.string().nullable().optional() })
 export const speechTuningSchema = z.object({
   twoStage: z.boolean().default(true),
-  language: z.enum(['hinglish', 'auto', 'en', 'hi']), model: z.enum(['tiny.en', 'base.en', 'base', 'small', 'large-v3']),
+  language: z.enum(['hinglish', 'auto', 'en', 'hi']), model: z.enum(['tiny.en', 'base.en', 'base', 'small', 'medium', 'large-v3']),
   hotwords: z.string().max(200).refine(value => !value.includes('\0'), 'Hotwords cannot contain null characters').default(''),
   vadThreshold: z.number().min(0.1).max(0.95), vadRelease: z.number().min(0.05).max(0.9)
 }).strict().refine(v => v.vadRelease <= v.vadThreshold, 'VAD release must not exceed onset')

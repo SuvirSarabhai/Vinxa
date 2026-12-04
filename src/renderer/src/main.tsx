@@ -6,6 +6,7 @@ import { ModuleLoadingBoundary } from './ui/Loading'
 import './styles.css'
 import './workspace.css'
 import './tools.css'
+import './home.css'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

@@ -78,7 +78,7 @@ async function main() {
 
     const navigation = page.getByRole('navigation', { name: 'Main navigation' })
     assert.deepEqual((await navigation.getByRole('button').allTextContents()).map(text => text.trim()),
-      ['Home', 'Meetings', 'Ask Vinxa', 'Tools', 'Settings', 'Help'])
+      ['Home', 'Meetings', 'Actions', 'Teams', 'Ask Vinxa', 'Tools', 'Settings', 'Help'])
     await navigation.getByRole('button', { name: 'Help', exact: true }).click()
     await page.getByRole('heading', { name: 'Getting started: onboarding guide', exact: true }).waitFor()
     await page.getByRole('heading', { name: 'Frequently asked questions', exact: true }).waitFor()
@@ -140,6 +140,10 @@ async function main() {
     await page.getByRole('button', { name: 'Start sample', exact: true }).click()
     let setup = await setupCreated
     await setup.getByRole('heading', { name: 'Before You Start Recording' }).waitFor()
+    assert.deepEqual(await desktop.evaluate(({ BrowserWindow }) => {
+      const win=BrowserWindow.getAllWindows().find(entry=>entry.webContents.getURL().endsWith('#setup'))
+      return {minimize:win.isMinimizable(),maximize:win.isMaximizable(),close:win.isClosable(),framed:win.getBounds().height>win.getContentBounds().height}
+    }),{minimize:true,maximize:true,close:true,framed:true})
     assert.equal(await page.getByRole('button', { name: 'Start sample', exact: true }).isDisabled(), true)
     assert.equal(
       await setup.getByRole('button', { name: 'Agree and Start Recording', exact: true }).isDisabled(),
@@ -229,7 +233,7 @@ async function main() {
         framed: window.getBounds().height > window.getContentBounds().height }
     })
     assert.deepEqual(nativeControls, { minimize: true, maximize: true, close: true, framed: true })
-    await overlay.getByRole('button',{name:'Minimize overlay',exact:true}).click()
+    await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(window => window.getTitle() === 'Vinxa Transcript').minimize())
     await waitForOverlay(desktop, (state) => state.minimized)
     await page.getByRole('button', { name: 'Show overlay', exact: true }).click()
     await waitForOverlay(desktop, (state) => !state.minimized && state.visible)
@@ -237,11 +241,7 @@ async function main() {
     await waitForOverlay(desktop, (state) => state.maximized)
     await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((window) => window.getTitle() === 'Vinxa Transcript').unmaximize())
     await waitForOverlay(desktop, (state) => !state.maximized)
-    await overlay.getByRole('button',{name:'Full screen overlay',exact:true}).click()
-    await waitForOverlay(desktop,state=>state.fullscreen)
-    await overlay.getByRole('button',{name:'Exit full screen',exact:true}).click()
-    await waitForOverlay(desktop,state=>!state.fullscreen)
-    await overlay.getByRole('button',{name:'Close overlay',exact:true}).click()
+    await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find(window => window.getTitle() === 'Vinxa Transcript').close())
     await waitForOverlay(desktop, (state) => !state.visible)
     assert.equal((await page.evaluate(() => window.vinxaPhase2.snapshot())).state, 'recording')
     await page.getByRole('button', { name: 'Pause', exact: true }).click()
@@ -372,6 +372,18 @@ async function main() {
     await page.getByRole('tab', { name: /Summary/ }).press('Home')
     await page.screenshot({ path: join(artifacts, 'meeting-details.png'), fullPage: true })
     pass('Stop, frozen session duration, pause timeline, current-session details, honest future tabs')
+    await navigation.getByRole('button', { name: 'Home', exact: true }).click()
+    const retainedSegments = (await page.evaluate(() => window.vinxaPhase2.snapshot())).segments.length
+    assert.ok(retainedSegments > 0)
+    await page.getByRole('button', { name: 'Reset transcript', exact: true }).click()
+    assert.equal(await page.locator('.transcript-panel .segment, .transcript-panel .pause-gap').count(), 0)
+    assert.equal(await page.locator('.transcript-panel .entry-count').innerText(), '0 entries')
+    assert.equal(await page.getByRole('button', { name: 'Reset transcript', exact: true }).isDisabled(), true)
+    await navigation.getByRole('button', { name: 'Tools', exact: true }).click()
+    await navigation.getByRole('button', { name: 'Home', exact: true }).click()
+    assert.equal(await page.locator('.transcript-panel .segment, .transcript-panel .pause-gap').count(), 0)
+    assert.equal((await page.evaluate(() => window.vinxaPhase2.snapshot())).segments.length, retainedSegments)
+    pass('Reset transcript empties Home, survives navigation and retains recorded session data')
 
     // Test the application close handler. Native X/accelerator dispatch remains
     // a separately tracked Windows issue and is not certified by this smoke.

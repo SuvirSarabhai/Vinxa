@@ -1,4 +1,14 @@
 $ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class VinxaConsoleWindow {
+  [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr handle, int command);
+}
+'@
+$console = [VinxaConsoleWindow]::GetConsoleWindow()
+if ($console -ne [IntPtr]::Zero) { [VinxaConsoleWindow]::ShowWindow($console, 0) | Out-Null }
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
@@ -10,6 +20,7 @@ $form.FormBorderStyle = 'FixedDialog'
 $form.MaximizeBox = $false
 $form.MinimizeBox = $false
 $form.TopMost = $true
+$form.Add_Shown({ $form.Activate(); $inputBox.Focus() | Out-Null })
 $label = New-Object System.Windows.Forms.Label
 $label.Text = 'Paste your API key. Vinxa validates it before secure storage.'
 $label.SetBounds(16, 16, 448, 32)
