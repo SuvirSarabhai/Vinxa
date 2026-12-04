@@ -15,6 +15,7 @@
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "typecheck": "tsc --noEmit",
+    "diagnose:cloud": "node scripts/replay-cloud-speakers.cjs",
     "test": "vitest run",
     "test:watch": "vitest",
     "smoke:win": "node scripts/smoke.cjs",

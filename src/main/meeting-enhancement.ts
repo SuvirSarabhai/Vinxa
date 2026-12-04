@@ -10,20 +10,23 @@ import {enhancementResultSchema} from './enhancement-worker'
 export class MeetingEnhancement {
   private jobs=new Map<string,{controller:AbortController;work:Promise<void>}>()
   constructor(private readonly store:MeetingStore,private readonly runner:EnhancementRunner,
-    private readonly background:<T>(operation:(signal:AbortSignal)=>Promise<T>)=>Promise<T>,private readonly changed:()=>void){}
+    private readonly background:<T>(operation:(signal:AbortSignal)=>Promise<T>)=>Promise<T>,private readonly changed:()=>void,
+    private readonly refineSpeakers?:(id:string,signal:AbortSignal)=>Promise<unknown>){}
   recover():void{this.store.db.prepare("UPDATE transcript_versions SET status='failed',error='Enhancement was interrupted. Retry to create a new version.' WHERE status='processing'").run()}
   async cancel(id:string):Promise<void>{const job=this.jobs.get(id);job?.controller.abort();await job?.work.catch(()=>{})}
-  start(id:string,model:'small.en'|'small',onComplete?:()=>Promise<void>):void {
+  start(id:string,model:'small.en'|'small'|'large-v3',onComplete?:()=>Promise<void>,language?:string|null):void {
     if(this.jobs.has(id))throw new Error('Enhancement is already running.')
     const state=enhancementState(this.store,id);if(!state.canStart)throw new Error(state.reason)
     const modelPath=installedSpeechModel(process.resourcesPath ?? '',model)
     if(!modelPath)throw new Error('Required '+model+' model is not installed. Install Systran/faster-whisper-'+model+' in the existing Vinxa local model cache; no model will be downloaded automatically.')
     ensureOriginal(this.store,id)
-    const original=reconciliationIntervals(this.store,id,this.store.originalTranscript(id)),meeting=this.store.meeting(id),versionId=randomUUID(),now=Date.now(),controller=new AbortController()
+    const meeting=this.store.meeting(id),versionId=randomUUID(),now=Date.now(),controller=new AbortController()
     this.store.db.prepare("INSERT INTO transcript_versions(id,meetingId,kind,model,status,createdAt,updatedAt) VALUES (?,?,'enhanced',?,'processing',?,?)").run(versionId,id,model,now,now)
     const work=this.background(async backgroundSignal=>{
       const signal=AbortSignal.any([controller.signal,backgroundSignal])
       signal.throwIfAborted()
+      await this.refineSpeakers?.(id,signal)
+      const original=reconciliationIntervals(this.store,id,this.store.originalTranscript(id))
       const paths={mic:meeting.microphoneAudioPath,system:meeting.systemAudioPath},inputs:Partial<Record<'mic'|'system',string>>={}
       const files=await managedFiles(this.store.userData,id,Object.values(paths))
       const savedPaths=Object.values(paths).filter((p):p is string=>Boolean(p))
@@ -31,7 +34,7 @@ export class MeetingEnhancement {
       for(const source of ['mic','system'] as const){const path=paths[source];if(path){if(!files.files.includes(path))throw new Error('audio file not found');if(!mixed)inputs[source]=path}}
       if(mixed)inputs.system=paths.system || paths.mic!
       signal.throwIfAborted()
-      const result=enhancementResultSchema.parse(await this.runner({model,modelPath,inputs},signal,(processed,total)=>{
+      const result=enhancementResultSchema.parse(await this.runner({model,modelPath,inputs,language},signal,(processed,total)=>{
         if(signal.aborted)return
         this.store.db.prepare("UPDATE transcript_versions SET processedSeconds=MAX(processedSeconds,?),totalSeconds=?,updatedAt=? WHERE id=? AND status='processing'").run(processed,total,Date.now(),versionId);this.changed()
       }))

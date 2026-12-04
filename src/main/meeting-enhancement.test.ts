@@ -15,7 +15,7 @@ vi.mock('electron',()=>({app:{isPackaged:false,getAppPath:()=>'.'}}))
 async function fixture(){
   const folder=mkdtempSync(join(tmpdir(),'vinxa-enhancement-')),store=new MeetingStore(folder),id=randomUUID()
   const models=join(folder,'models');vi.stubEnv('VINXA_MODEL_DIR',models)
-  for(const name of ['small','small.en']){
+  for(const name of ['small','small.en','large-v3']){
     const root=join(models,'models--Systran--faster-whisper-'+name),revision='a'.repeat(40),snapshot=join(root,'snapshots',revision)
     mkdirSync(snapshot,{recursive:true});mkdirSync(join(root,'refs'),{recursive:true});writeFileSync(join(root,'refs','main'),revision)
     for(const file of ['model.bin','config.json','tokenizer.json'])writeFileSync(join(snapshot,file),'')
@@ -80,4 +80,23 @@ it('reconciles only existing identities in the same source with a 50% threshold 
   expect(reconcileSpeaker('system',0,1000,[segment('one',0,499)])).toBe('unknown')
   expect(reconcileSpeaker('system',0,1000,[segment('one',0,500),segment('two',500,1000)])).toBe('unknown')
   expect(reconcileSpeaker('mic',0,1000,[segment('one',0,1000)])).toBe('unknown')
+})
+
+it('runs speaker analysis before large-v3 word attribution and keeps speakers separate inside a segment',async()=>{
+  const {folder,store,id}=await fixture()
+  try {
+    const analyze=vi.fn(async()=>{
+      for(const [start,end,speaker] of [[0,500,'one'],[500,1000,'two']] as const)
+        store.db.prepare("INSERT INTO speaker_turns(meetingId,source,startMs,endMs,speakerId,confidence,status) VALUES (?,'system',?,?,?,.8,'confirmed')").run(id,start,end,speaker)
+    })
+    const runner:EnhancementRunner=async(request)=>{
+      expect(analyze).toHaveBeenCalledOnce();expect(request.model).toBe('large-v3')
+      return {model:'large-v3',segments:[{source:'system',startMs:0,endMs:1000,text:' First second',words:[
+        {text:' First',startMs:0,endMs:450},{text:' second',startMs:550,endMs:1000}]}]}
+    }
+    const service=new MeetingEnhancement(store,runner,operation=>operation(new AbortController().signal),()=>{},analyze)
+    service.start(id,'large-v3')
+    await vi.waitFor(()=>expect(store.get(id).enhancement!.versions.some(v=>v.model==='large-v3'&&v.status==='completed')).toBe(true))
+    expect(store.transcript(id).map(s=>[s.speakerId,s.text])).toEqual([['one','First'],['two','second']])
+  }finally{store.close();vi.unstubAllEnvs();rmSync(folder,{recursive:true,force:true})}
 })

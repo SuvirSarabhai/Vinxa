@@ -18,7 +18,7 @@ export async function requestJson(fetcher: Fetcher, url: string, init: RequestIn
     if (init.signal?.aborted) throw new DOMException('Notes paused for recording.', 'AbortError')
     if (error instanceof SyntaxError) throw new InvalidProviderResponse('The notes provider returned invalid JSON.')
     if (error instanceof Error && error.message.startsWith('The notes provider')) throw error
-    if (error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name)) throw new Error('Notes generation timed out.')
+    if (error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name)) throw new ProviderUnavailable('Notes generation timed out. Automatic processing will retry; completed sections are retained.')
     throw new ProviderUnavailable('The notes provider could not be reached.')
   }
 }

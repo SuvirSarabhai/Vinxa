@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { AudioFrameMetadata, AudioSourceName, TranscriptSegment } from '../shared/contracts'
+import type { CloudSpeakerDiagnostics } from '../shared/cloud-speaker-diagnostics'
+import { CloudSpeakerObserver } from './cloud-speaker-diagnostics'
 
 const wordSchema = z.object({ word: z.string().max(2000), punctuated_word: z.string().max(2000).optional(),
   start: z.number().finite().nonnegative(), end: z.number().finite().nonnegative(),
@@ -37,11 +39,19 @@ export class DeepgramStream {
   private closeResult?: { promise: Promise<void>; resolve(): void; reject(error: Error): void }
   private fault?: Error
   private rejectOpening?: (error: Error) => void
+  private readonly observer: CloudSpeakerObserver
   constructor(private readonly options: { source: AudioSourceName; meetingId: string; personalMic: boolean;
     url: string; key: string; transcript(segment: TranscriptSegment): void; failure(message: string): void;
     notice?(message:string):void;
+    diagnostics?(value: CloudSpeakerDiagnostics): void;
     permitsMicrophoneEpoch?: (epoch: number) => boolean;
-    createSocket?: (url: string, protocols: string[]) => WebSocket }) {}
+    createSocket?: (url: string, protocols: string[]) => WebSocket }) {
+    this.observer = new CloudSpeakerObserver(this.generation, options.source, options.personalMic, options.url)
+  }
+  diagnostics(): CloudSpeakerDiagnostics { return this.observer.snapshot() }
+  private reportDiagnostics(): void {
+    try { this.options.diagnostics?.(this.diagnostics()) } catch { /* Diagnostics cannot interrupt audio or captions. */ }
+  }
 
   async open(): Promise<void> {
     const socket = (this.options.createSocket ?? ((url, protocols) => new WebSocket(url, protocols)))(this.options.url, ['token', this.options.key])
@@ -57,6 +67,7 @@ export class DeepgramStream {
         if (this.aborted) return
         this.rejectOpening = undefined
         opened = true; clearTimeout(timer)
+        this.observer.state('open'); this.reportDiagnostics()
         this.keepAlive = setInterval(() => { if (socket.readyState === 1 && !this.closing) socket.send(JSON.stringify({ type: 'KeepAlive' })) }, 4000)
         resolve()
       })
@@ -66,7 +77,11 @@ export class DeepgramStream {
           if (typeof event.data !== 'string' || event.data.length > 2_000_000) throw new Error('Invalid Deepgram response.')
           const value = JSON.parse(event.data)
           if (value.type === 'Error') throw new Error('Deepgram rejected the stream. Check API credit and speech settings.')
-          if (value.type === 'Results') this.receive(resultSchema.parse(value))
+          if (value.type === 'Results') {
+            const result = resultSchema.parse(value)
+            this.observer.metadata(value); this.observer.result(result)
+            this.receive(result); this.reportDiagnostics()
+          } else if (value.type === 'Metadata') { this.observer.metadata(value); this.reportDiagnostics() }
         } catch { this.fail('Deepgram returned an invalid or failed response. Audio already captured remains saved locally.') }
       })
       socket.addEventListener('error', () => {
@@ -79,7 +94,9 @@ export class DeepgramStream {
         clearTimeout(timer); this.clearTimer()
         if (this.aborted) return
         if (!opened) this.rejectOpening?.(new Error('Deepgram could not authenticate or connect. Check your API key and account credit.'))
-        if (this.closing && event.code === 1000 && !this.fault) this.closeResult?.resolve()
+        if (this.closing && event.code === 1000 && !this.fault) {
+          this.observer.state('closed'); this.reportDiagnostics(); this.closeResult?.resolve()
+        }
         else if (opened) this.fail('Deepgram disconnected before the stream finished. Saved audio remains available; captions may be incomplete.')
       })
     })
@@ -161,6 +178,7 @@ export class DeepgramStream {
         this.partials.set(segment.id, { segment, micEpoch: group.micEpoch })
       }
       this.options.transcript(segment)
+      if (segment.isFinal && segment.text) this.observer.emitted(segment.speakerId)
     })
   }
   /** Invalidate submitted microphone text at a mute/device epoch boundary. */
@@ -184,12 +202,15 @@ export class DeepgramStream {
   private fail(message: string): void {
     if (this.fault) return
     this.fault = new Error(message)
+    this.observer.state('failed'); this.reportDiagnostics()
     this.closeResult?.reject(this.fault)
     this.abort()
     this.options.failure(message)
   }
   private clearTimer() { if (this.keepAlive) clearInterval(this.keepAlive); this.keepAlive = undefined }
   abort(): void {
+    if (!['closed', 'failed'].includes(this.diagnostics().state)) this.observer.state('aborted')
+    this.reportDiagnostics()
     this.aborted = true; this.clearTimer(); this.closing = true; this.partials.clear()
     this.rejectOpening?.(new Error('Deepgram connection was cancelled.'))
     if (this.socket && this.socket.readyState < 2) this.socket.close()

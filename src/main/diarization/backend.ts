@@ -15,6 +15,7 @@ export function withDiarization(backend:RecordingBackend,store:MeetingStore,chan
   let session:string|undefined, shared=false
   const buffers=new Map<'mic'|'system',{start:number;end:number;parts:Buffer[];bytes:number}>()
   const partials=new Map<string,TranscriptSegment>()
+  const diagnosticSavedAt=new Map<string,number>()
   function publish(updates:Record<string,Attribution>):void {
     if(!data)return
     const speakers=data.registry().speakers.map(({centroid:_c,observations:_o,...s})=>s)
@@ -27,7 +28,7 @@ export function withDiarization(backend:RecordingBackend,store:MeetingStore,chan
   const wrapped:RecordingBackend={
     get mode() { return backend.mode },bindOwner:o=>backend.bindOwner?.(o),onEngine:l=>backend.onEngine?.(l)??(()=>{}),
     async start(config,id,events,epoch){
-      session=id;callbacks=events;shared=config.microphoneMode==='shared';buffers.clear();partials.clear()
+      session=id;callbacks=events;shared=config.microphoneMode==='shared';buffers.clear();partials.clear();diagnosticSavedAt.clear()
       data=new DiarizationStore(store,id);data.start(shared?'shared':'isolated')
       const current=data
       const online = backend.mode === 'online'
@@ -55,6 +56,19 @@ export function withDiarization(backend:RecordingBackend,store:MeetingStore,chan
       if(!worker)current.message(online ? 'Deepgram speaker labels are provisional voice identities. Rename or merge them in Library; resumed streams use fresh IDs.' : deferred ? 'Speaker analysis runs after small refinement. Personal microphone remains You; remote speakers are provisional.' : 'Personal microphone is labelled You; individual speaker inference is not needed.')
       try{await backend.start(config,id,{
         ...events,
+        cloudSpeakerDiagnostics(value) {
+          try {
+            const now=performance.now()
+            if(!diagnosticSavedAt.has(value.connectionId)||now-diagnosticSavedAt.get(value.connectionId)!>=1000||['closed','aborted','failed'].includes(value.state)){
+              store.db.prepare("INSERT OR REPLACE INTO postprocess_chunks(meetingId,stage,key,value) VALUES(?,'cloud-speaker-diagnostics',?,?)")
+                .run(id, value.connectionId, JSON.stringify(value))
+              store.db.prepare("DELETE FROM postprocess_chunks WHERE meetingId=? AND stage='cloud-speaker-diagnostics' AND key NOT IN (SELECT key FROM postprocess_chunks WHERE meetingId=? AND stage='cloud-speaker-diagnostics' ORDER BY rowid DESC LIMIT 32)").run(id,id)
+              diagnosticSavedAt.set(value.connectionId,now)
+              if(diagnosticSavedAt.size>32)diagnosticSavedAt.delete(diagnosticSavedAt.keys().next().value!)
+            }
+          } catch { /* Diagnostic storage must never stop a recording. */ }
+          events.cloudSpeakerDiagnostics?.(value)
+        },
         audioFrame(source,pcm,metadata){
           // Begin the original durable write before doing bounded copy work.
           const saved=events.audioFrame?.(source,pcm,metadata)

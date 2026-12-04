@@ -3,13 +3,18 @@ import json
 import sys
 from pathlib import Path
 
-MODELS = ("tiny.en", "base.en", "base", "small")
+MODELS = ("tiny.en", "base.en", "base", "small", "large-v3", "speaker-diarization")
 FILES = ("config.json", "tokenizer.json", "preprocessor_config.json", "model.bin", "vocabulary.json", "vocabulary.txt")
 
 
 def install(model, cache, download=None):
     if model not in MODELS:
         raise ValueError("Unsupported model")
+    if model == 'speaker-diarization':
+        from sidecar.install_diarization import install as install_speakers
+        print(json.dumps({'file': 'model.bin'}), flush=True)
+        install_speakers()
+        return
     if download is None:
         from huggingface_hub import snapshot_download
         download = snapshot_download

@@ -82,6 +82,7 @@ export function createDeepgramBackend(window?: BrowserWindow,
           ...(source === 'mic' ? { permitsMicrophoneEpoch: (epoch: number) => vinxaMicrophone.permitsEpoch(epoch) } : {}),
               url: deepgramUrl(tuning.language, tuning.hotwords),
           transcript: segment => { if(generation===cloudGeneration)events?.transcript(segment) },
+          diagnostics: value => { if(generation===cloudGeneration)events?.cloudSpeakerDiagnostics?.(value) },
           notice:message=>{if(generation===cloudGeneration)events?.notice(message)},
           failure: message => {if(generation===cloudGeneration)cloudFailure(message)} })
         streams.set(source, stream)

@@ -14,8 +14,9 @@ export const refinementCheckpointSchema = z.object({ source: z.enum(['mic', 'sys
     words_outside_window: z.number().int().nonnegative() }) })
 export type RefinementCheckpoint = z.infer<typeof refinementCheckpointSchema>
 export interface RefinementRequest extends RefinementConfig { inputs: Partial<Record<'mic' | 'system', string>>; checkpoints?: RefinementCheckpoint[] }
+const timedWord = z.object({text:z.string().trim().min(1).max(1000),start_ms:z.number().int().nonnegative(),end_ms:z.number().int().positive()}).refine(w=>w.end_ms>w.start_ms)
 const segment = z.object({ text: z.string().trim().min(1).max(10000), start_ms: z.number().int().nonnegative(),
-  end_ms: z.number().int().positive() }).refine(v => v.end_ms > v.start_ms)
+  end_ms: z.number().int().positive(), words:z.array(timedWord).max(2000).optional() }).refine(v => v.end_ms > v.start_ms)
 const source = z.object({ status: z.enum(['completed', 'needs_review', 'silent_or_empty']),
   sampleCount: z.number().int().min(0).max(16000 * 3600), segments: z.array(segment).max(50000),
   warnings: z.array(z.string().max(1000)).max(100) }).refine(v => v.segments.every(s => s.end_ms <= Math.floor(v.sampleCount / 16)))

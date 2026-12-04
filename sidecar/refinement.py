@@ -119,7 +119,9 @@ def refine_prepared(engine, prepared, *, beam_size=1, language='en-hi', on_progr
             start_ms, end_ms = accepted[0].start * 1000 // RATE, accepted[-1].end * 1000 // RATE
             if not 0 <= start_ms < end_ms <= duration_ms:
                 raise ValueError('Refinement produced timestamps outside the source audio.')
-            segments.append({'text': text, 'start_ms': int(start_ms), 'end_ms': int(end_ms)})
+            segments.append({'text': text, 'start_ms': int(start_ms), 'end_ms': int(end_ms),
+                             'words': [{'text': word.text.strip(), 'start_ms': int(word.start*1000//RATE),
+                                        'end_ms': int(word.end*1000//RATE)} for word in accepted]})
             for char in text:
                 if char.isalpha():
                     name = unicodedata.name(char, '')

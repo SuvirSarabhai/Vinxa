@@ -144,6 +144,13 @@ def build_diarization():
     shutil.copytree(frozen, stage)
     shutil.copy2(model, stage / "speaker.onnx")
     shutil.copy2(vad, stage / "vad.onnx")
+    segmentation = model.parent / 'segmentation.onnx'
+    if not segmentation.is_file():
+        raise ValueError('Install speaker segmentation with scripts/setup-diarization.py before packaging.')
+    shutil.copy2(segmentation, stage / 'segmentation.onnx')
+    license_path = model.parent / 'segmentation-LICENSE'
+    if license_path.is_file():
+        shutil.copy2(license_path, stage / 'segmentation-LICENSE')
     (stage / "runtime.json").write_text(json.dumps({"runtime": "pyinstaller-onedir",
         "model": "speaker.onnx", "vad": "vad.onnx"}, indent=2), encoding="utf8")
     target = build / "diarization"

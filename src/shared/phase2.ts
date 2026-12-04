@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { CloudSpeakerDiagnostics } from './cloud-speaker-diagnostics'
 import { attributionSchema, speakerViewSchema, type Attribution } from './diarization'
 import { recordingConfigSchema, recordingStateSchema, transcriptSegmentSchema } from './schemas'
 import { meetingAudioStatusSchema, type MeetingAudioDiscovery, type MeetingTarget } from './meeting-audio'
@@ -111,6 +112,7 @@ export interface Phase2Api {
 }
 
 export interface BackendEvents {
+  cloudSpeakerDiagnostics?(value: CloudSpeakerDiagnostics): void
   localFallback?(config: { language: 'en' | 'hi' | 'en-hi' | null; hotwords: string }): void
   captureStarted?(): void
   speakerAssignments?(updates: Record<string, Attribution>, speakers: z.infer<typeof speakerViewSchema>[]): void

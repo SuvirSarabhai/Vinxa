@@ -17,7 +17,6 @@ import { useDuration, useSession } from './ui/session'
 import type { CommandHandler } from './ui/session'
 import { MicrophoneControl } from './ui/MicrophoneControl'
 import { AskVinxaPage } from './ui/AskVinxa'
-import { RecentMeetings } from './ui/RecentMeetings'
 
 function CopyLines({ snapshot, command }: { snapshot: Phase2Snapshot; command: CommandHandler }) {
   const [copied, setCopied] = useState(false)
@@ -281,7 +280,6 @@ export function Phase2App() {
             </button>
           ))}
         </nav>
-        {snapshot.mode!=='demo'&&<RecentMeetings open={target=>{setPassage(target);setView('library')}}/>}
         <div className="sidebar-footer">
           <span className={`engine-indicator ${snapshot.engine.ready ? 'engine-ready' : ''}`} role="status">
             <span className="status-dot" />
